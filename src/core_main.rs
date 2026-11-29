@@ -58,6 +58,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     #[cfg(not(all(target_os = "linux", feature = "drm")))]
     crate::load_custom_client();
+    crate::rustdesknext_defaults::apply();
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
         // return None to terminate the process

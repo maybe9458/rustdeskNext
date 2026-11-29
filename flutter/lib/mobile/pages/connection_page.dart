@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
+import '../../common/widgets/code_service_card.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
@@ -86,6 +87,11 @@ class _ConnectionPageState extends State<ConnectionPage> {
             delegate: SliverChildListDelegate([
           if (!bind.isCustomClient() && !isIOS)
             Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+          const Padding(
+            key: ValueKey('code-service-card'),
+            padding: EdgeInsets.only(top: 8),
+            child: CodeServiceCard(),
+          ),
           _buildRemoteIDTextField(),
         ])),
         SliverFillRemaining(
@@ -98,8 +104,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect() {
-    var id = _idController.id;
+  Future<void> onConnect() async {
+    final id = await resolveCodeInput(_idController.id);
+    if (!mounted || id == null) return;
     connect(context, id);
   }
 
@@ -237,7 +244,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           color: MyTheme.idColor,
                         ),
                         decoration: InputDecoration(
-                          labelText: translate('Remote ID'),
+                          labelText: translate('Remote ID or 8-digit code'),
                           // hintText: 'Enter your remote ID',
                           border: InputBorder.none,
                           helperStyle: const TextStyle(
@@ -340,7 +347,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 child: IconButton(
                   icon: const Icon(Icons.arrow_forward,
                       color: MyTheme.darkGray, size: 45),
-                  onPressed: onConnect,
+                  onPressed: () {
+                    onConnect();
+                  },
                 ),
               ),
             ],

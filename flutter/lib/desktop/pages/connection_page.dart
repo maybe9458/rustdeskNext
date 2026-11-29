@@ -16,6 +16,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
+import '../../common/widgets/code_service_card.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
@@ -327,12 +328,13 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
-  void onConnect(
+  Future<void> onConnect(
       {bool isFileTransfer = false,
       bool isViewCamera = false,
       bool isTerminal = false,
-      bool isTcpTunneling = false}) {
-    var id = _idController.id;
+      bool isTcpTunneling = false}) async {
+    final id = await resolveCodeInput(_idController.id);
+    if (!mounted || id == null) return;
     connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
@@ -348,12 +350,16 @@ class _ConnectionPageState extends State<ConnectionPage>
             bool isTcpTunneling = false}) =>
         MenuEntryButton<String>(
           childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
-              loginMethod: 'request-approval',
-              isFileTransfer: isFileTransfer,
-              isViewCamera: isViewCamera,
-              isTerminal: isTerminal,
-              isTcpTunneling: isTcpTunneling),
+          proc: () async {
+            final id = await resolveCodeInput(_idController.id);
+            if (!mounted || id == null) return;
+            connect(context, id,
+                loginMethod: 'request-approval',
+                isFileTransfer: isFileTransfer,
+                isViewCamera: isViewCamera,
+                isTerminal: isTerminal,
+                isTcpTunneling: isTcpTunneling);
+          },
           padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
           dismissOnClicked: true,
         );
@@ -385,6 +391,8 @@ class _ConnectionPageState extends State<ConnectionPage>
       child: Ink(
         child: Column(
           children: [
+            const CodeServiceCard(),
+            const SizedBox(height: 12),
             getConnectionPageTitle(context, false).marginOnly(bottom: 15),
             Row(
               children: [
@@ -465,7 +473,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
-                                  : translate('Enter Remote ID'),
+                                  : translate('Enter remote ID or 8-digit code'),
                               contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 15, vertical: 13)),
                           controller: fieldTextEditingController,
