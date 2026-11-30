@@ -2,6 +2,11 @@ name: Build rustdeskNext Clients
 
 on:
   workflow_dispatch:
+    inputs:
+      desktop-x64-only:
+        description: Only build macOS Intel and Windows x64
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -14,3 +19,4 @@ jobs:
     with:
       upload-artifact: true
       upload-tag: "rustdesknext"
+      desktop-x64-only: ${{ inputs.desktop-x64-only }}
