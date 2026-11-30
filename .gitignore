@@ -17,6 +17,24 @@ cert.pfx
 *png
 *svg
 *jpg
+
+# Source images used by the app and platform packaging.
+!/libs/portable/src/res/label.png
+!/res/32x32.png
+!/res/64x64.png
+!/res/128x128.png
+!/res/128x128@2x.png
+!/res/icon.png
+!/res/mac-icon.png
+!/res/mac-tray-dark-x2.png
+!/res/scalable.svg
+!/flutter/assets/*.png
+!/flutter/assets/*.svg
+!/flutter/android/app/src/main/res/mipmap-*/ic_launcher*.png
+!/flutter/android/app/src/main/res/mipmap-*/ic_stat_logo.png
+!/flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset/*.png
+!/flutter/ios/Runner/Assets.xcassets/LaunchImage.imageset/*.png
+
 sciter.dll
 **pdb
 src/bridge_generated.rs
