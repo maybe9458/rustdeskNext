@@ -3016,6 +3016,60 @@ pub async fn punch_udp(
     }
 }
 
+/// Listener-side punch for a controller whose NAT maps each destination to a different port.
+///
+/// `punch_udp` sends to the address hbbs relayed, which for such a controller is its mapping
+/// toward hbbs, not toward us. A connected socket would also drop the controller's probes because
+/// they arrive from the port its NAT actually chose for us. This stays unconnected, answers each
+/// probe at the address it came from, and returns that address so the caller can connect to it.
+pub async fn punch_udp_reciprocal(
+    socket: Arc<UdpSocket>,
+    peer_addr: SocketAddr,
+) -> ResultType<(Option<bytes::BytesMut>, SocketAddr)> {
+    let tid = ((hbb_common::time_based_rand() as u64) << 32) | hbb_common::time_based_rand() as u64;
+    let probe = punch_packet(&PUNCH_PROBE, tid);
+    let mut data = [0u8; 1500];
+    let mut retry_interval = Duration::from_millis(20);
+    const MAX_INTERVAL: Duration = Duration::from_millis(200);
+    const MAX_TIME: Duration = Duration::from_secs(3);
+    socket.send_to(&probe, peer_addr).await.ok();
+    let tm = Instant::now();
+    let deadline = tm + MAX_TIME;
+    let mut next_probe = tm + retry_interval;
+    let mut recv_errors = 0u32;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                bail!("UDP reciprocal punch is timed out, no peer packet received");
+            }
+            _ = tokio::time::sleep_until(next_probe) => {
+                socket.send_to(&probe, peer_addr).await.ok();
+                retry_interval = std::cmp::min(retry_interval.mul_f64(1.5), MAX_INTERVAL);
+                next_probe = Instant::now() + retry_interval;
+            }
+            res = socket.recv_from(&mut data) => match res {
+                Err(e) => {
+                    recv_errors += 1;
+                    if recv_errors == 1 {
+                        log::debug!("UDP reciprocal punch recv error (treated as loss): {e}");
+                    }
+                    hbb_common::sleep(0.01).await;
+                }
+                Ok((n, addr)) => {
+                    if addr.ip() != peer_addr.ip() {
+                        continue;
+                    }
+                    if let Some(peer_tid) = punch_tid(&data[..n], &PUNCH_PROBE) {
+                        socket.send_to(&punch_packet(&PUNCH_ACK, peer_tid), addr).await.ok();
+                    } else if punch_tid(&data[..n], &PUNCH_ACK).is_none() && n > 0 {
+                        return Ok((Some(bytes::BytesMut::from(&data[..n])), addr));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn test_ipv6_sync() {
     #[tokio::main(flavor = "current_thread")]
     async fn func() {
@@ -3214,6 +3268,43 @@ mod tests {
             elapsed < Duration::from_secs(6),
             "the punch ran for {elapsed:?}; its deadline did not hold"
         );
+    }
+
+    // A symmetric controller's probes arrive from a port other than the one hbbs relayed. The
+    // reciprocal listener must answer that source and hand it back, or the caller connects to an
+    // address the peer never sees.
+    #[tokio::test]
+    async fn reciprocal_punch_uses_the_probe_source_not_the_relayed_address() {
+        let listener = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let listener_addr = listener.local_addr().unwrap();
+        // Stands in for the controller's mapping toward hbbs: a local port that never answers.
+        let relayed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relayed_addr = relayed.local_addr().unwrap();
+        let controller = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let controller_addr = controller.local_addr().unwrap();
+
+        let punch = tokio::spawn(punch_udp_reciprocal(listener, relayed_addr));
+        sleep(Duration::from_millis(50)).await;
+
+        controller
+            .send_to(&punch_packet(&PUNCH_PROBE, 7), listener_addr)
+            .await
+            .unwrap();
+        let mut buf = [0u8; 64];
+        let (n, from) = hbb_common::timeout(1000, controller.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(from, listener_addr);
+        assert_eq!(punch_tid(&buf[..n], &PUNCH_ACK), Some(7));
+
+        controller
+            .send_to(b"kcp-init", listener_addr)
+            .await
+            .unwrap();
+        let (init, peer) = timeout(1000, punch).await.unwrap().unwrap().unwrap();
+        assert_eq!(peer, controller_addr);
+        assert_eq!(init.as_deref(), Some(&b"kcp-init"[..]));
     }
 
     #[test]

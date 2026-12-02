@@ -1088,8 +1088,11 @@ impl RendezvousMediator {
             ..Default::default()
         };
         if ph.udp_port > 0 {
+            // A controller behind an endpoint-dependent NAT advertises its mapping toward hbbs,
+            // not toward us; the reciprocal punch learns the real one from its probes.
+            let peer_symmetric = ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC);
             peer_addr.set_port(ph.udp_port as u16);
-            self.punch_udp_hole(peer_addr, server, msg_punch, meta, slot_udp)
+            self.punch_udp_hole(peer_addr, server, msg_punch, meta, slot_udp, peer_symmetric)
                 .await?;
             return Ok(());
         }
@@ -1147,6 +1150,7 @@ impl RendezvousMediator {
         msg_punch: PunchHoleSent,
         meta: ConnectionMeta,
         slot: Option<PunchSlot>,
+        peer_symmetric: bool,
     ) -> ResultType<()> {
         let mut msg_out = Message::new();
         msg_out.set_punch_hole_sent(msg_punch);
@@ -1174,15 +1178,19 @@ impl RendezvousMediator {
                 socket.send_to(&data, addr).await.ok();
             }
         });
-        udp_nat_listen(
-            socket_cloned.clone(),
-            peer_addr,
-            peer_addr,
-            server,
-            meta,
-            slot,
-        )
-        .await?;
+        if peer_symmetric {
+            udp_nat_listen_reciprocal(socket_cloned.clone(), peer_addr, server, meta, slot).await?;
+        } else {
+            udp_nat_listen(
+                socket_cloned.clone(),
+                peer_addr,
+                peer_addr,
+                server,
+                meta,
+                slot,
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -1448,6 +1456,38 @@ async fn udp_nat_listen(
     func.await.map_err(|e: anyhow::Error| {
         anyhow::anyhow!(
             "Stop listening on {:?} for remote {peer_addr} with KCP, {:?} elapsed: {e}",
+            socket_cloned.local_addr(),
+            tm.elapsed()
+        )
+    })?;
+    Ok(())
+}
+
+async fn udp_nat_listen_reciprocal(
+    socket: Arc<tokio::net::UdpSocket>,
+    peer_addr: SocketAddr,
+    server: ServerPtr,
+    meta: ConnectionMeta,
+    slot: PunchSlot,
+) -> ResultType<()> {
+    let tm = Instant::now();
+    let socket_cloned = socket.clone();
+    let func = async {
+        let (init_packet, peer) = crate::punch_udp_reciprocal(socket.clone(), peer_addr).await?;
+        socket.connect(peer).await?;
+        let stream = crate::kcp_stream::KcpStream::accept(
+            socket,
+            Duration::from_millis(CONNECT_TIMEOUT as _),
+            init_packet,
+        )
+        .await?;
+        drop(slot);
+        crate::server::create_tcp_connection(server, stream.1, peer, true, meta).await?;
+        Ok(())
+    };
+    func.await.map_err(|e: anyhow::Error| {
+        anyhow::anyhow!(
+            "Stop reciprocal listen on {:?} for remote {peer_addr} with KCP, {:?} elapsed: {e}",
             socket_cloned.local_addr(),
             tm.elapsed()
         )
@@ -1745,6 +1785,7 @@ mod tests {
                 msg_punch,
                 connection_meta(None, None),
                 None,
+                false,
             )
             .await
             .expect("declined is not an error, and not a listen");
