@@ -3016,6 +3016,29 @@ pub async fn punch_udp(
     }
 }
 
+/// How far around the reported port the reciprocal listener probes. A controller behind an
+/// endpoint-dependent NAT reports a port from the pool its next allocation comes from, and
+/// consecutive allocations differ by a few, so the port its probes actually leave from is only
+/// near the reported one, not equal to it.
+const RECIPROCAL_SPRAY_RADIUS: u16 = 8;
+
+async fn reciprocal_spray(socket: &UdpSocket, peer_addr: SocketAddr, probe: &[u8]) {
+    let low = peer_addr
+        .port()
+        .saturating_sub(RECIPROCAL_SPRAY_RADIUS)
+        .max(1);
+    let high = peer_addr.port().saturating_add(RECIPROCAL_SPRAY_RADIUS);
+    let own = socket.local_addr().ok();
+    for port in low..=high {
+        let mut addr = peer_addr;
+        addr.set_port(port);
+        if own == Some(addr) {
+            continue;
+        }
+        socket.send_to(probe, addr).await.ok();
+    }
+}
+
 /// Listener-side punch for a controller whose NAT maps each destination to a different port.
 ///
 /// `punch_udp` sends to the address hbbs relayed, which for such a controller is its mapping
@@ -3032,7 +3055,7 @@ pub async fn punch_udp_reciprocal(
     let mut retry_interval = Duration::from_millis(20);
     const MAX_INTERVAL: Duration = Duration::from_millis(200);
     const MAX_TIME: Duration = Duration::from_secs(3);
-    socket.send_to(&probe, peer_addr).await.ok();
+    reciprocal_spray(&socket, peer_addr, &probe).await;
     let tm = Instant::now();
     let deadline = tm + MAX_TIME;
     let mut next_probe = tm + retry_interval;
@@ -3043,7 +3066,7 @@ pub async fn punch_udp_reciprocal(
                 bail!("UDP reciprocal punch is timed out, no peer packet received");
             }
             _ = tokio::time::sleep_until(next_probe) => {
-                socket.send_to(&probe, peer_addr).await.ok();
+                reciprocal_spray(&socket, peer_addr, &probe).await;
                 retry_interval = std::cmp::min(retry_interval.mul_f64(1.5), MAX_INTERVAL);
                 next_probe = Instant::now() + retry_interval;
             }
@@ -3062,6 +3085,11 @@ pub async fn punch_udp_reciprocal(
                     if let Some(peer_tid) = punch_tid(&data[..n], &PUNCH_PROBE) {
                         socket.send_to(&punch_packet(&PUNCH_ACK, peer_tid), addr).await.ok();
                     } else if punch_tid(&data[..n], &PUNCH_ACK).is_none() && n > 0 {
+                        log::debug!(
+                            "reciprocal punch hit {addr} (reported {}), delta {}",
+                            peer_addr.port(),
+                            addr.port() as i32 - peer_addr.port() as i32
+                        );
                         return Ok((Some(bytes::BytesMut::from(&data[..n])), addr));
                     }
                 }

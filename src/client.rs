@@ -922,7 +922,18 @@ impl Client {
             .take()
             .map(|(socket, addr)| (Some(socket), Some(addr)))
             .unwrap_or((None, None));
-        let udp_nat_port = udp.1.map(|x| *x.lock().unwrap()).unwrap_or(0);
+        let mut udp_nat_port = udp.1.map(|x| *x.lock().unwrap()).unwrap_or(0);
+        // A controller behind an endpoint-dependent NAT maps each destination to a different
+        // port, so the one hbbs just measured is not the one the peer will see. Ask a second
+        // destination from the same socket for the pool the peer-facing mapping comes from.
+        if udp_nat_port > 0 && nat_type == NatType::SYMMETRIC {
+            if let Some(socket) = udp.0.as_ref() {
+                if let Some(port) = predict_punch_port(socket, &rendezvous_server).await {
+                    log::info!("predicted peer-facing punch port {port} (hbbs saw {udp_nat_port})");
+                    udp_nat_port = port;
+                }
+            }
+        }
         let webrtc_sdp_offer = webrtc_offerer
             .as_ref()
             .and_then(|g| g.stream())
@@ -5153,6 +5164,62 @@ async fn test_udp_uat(
         final_port > 0
     );
     Ok(())
+}
+
+/// Second UDP destination on the rendezvous host, used to observe how this socket's NAT allocates
+/// a port after the rendezvous mapping. Must be served by `tools/nat_probe.py server`.
+const PUNCH_PREDICT_PORT: u16 = 40000;
+const PUNCH_PREDICT_TIMEOUT_MS: u64 = 300;
+
+fn parse_predict_reply(data: &[u8], token: &str) -> Option<u16> {
+    let text = std::str::from_utf8(data).ok()?;
+    let mut parts = text.split_whitespace();
+    if parts.next()? != "ECHO" {
+        return None;
+    }
+    let _ip = parts.next()?;
+    let port = parts.next()?.parse::<u16>().ok()?;
+    if port == 0 || parts.next()? != "NATPROBE" || parts.next()? != token {
+        return None;
+    }
+    Some(port)
+}
+
+/// The public port the peer-facing mapping should land near. Consecutive allocations from one
+/// socket differ by a few, so the caller's peer sprays a window around this. `None` keeps the
+/// rendezvous mapping, i.e. the old behaviour.
+async fn predict_punch_port(socket: &UdpSocket, rendezvous_server: &str) -> Option<u16> {
+    let host = rendezvous_server
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(rendezvous_server);
+    let want_v4 = socket.local_addr().map_or(true, |addr| addr.is_ipv4());
+    let target = timeout(1000, tokio::net::lookup_host((host, PUNCH_PREDICT_PORT)))
+        .await
+        .ok()?
+        .ok()?
+        .find(|addr| addr.is_ipv4() == want_v4)?;
+    let token = hbb_common::time_based_rand().to_string();
+    let payload = format!("NATPROBE {token}");
+    socket.send_to(payload.as_bytes(), target).await.ok()?;
+    let deadline = Instant::now() + Duration::from_millis(PUNCH_PREDICT_TIMEOUT_MS);
+    let mut buf = [0u8; 256];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let ms = (remaining.as_millis() as u64).max(1);
+        match timeout(ms, socket.recv_from(&mut buf)).await {
+            Ok(Ok((n, _))) => {
+                if let Some(port) = parse_predict_reply(&buf[..n], &token) {
+                    return Some(port);
+                }
+            }
+            Ok(Err(_)) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 #[inline]
