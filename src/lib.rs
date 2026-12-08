@@ -63,8 +63,8 @@ mod whiteboard;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod updater;
 
-#[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
-mod code_service;
+#[cfg(target_os = "windows")]
+mod easytier_fallback;
 mod rustdesknext_defaults;
 mod ui_cm_interface;
 mod ui_interface;

@@ -1,0 +1,58 @@
+[2026-12-04 13:51:05.347938 +08:00] INFO [src\server\portable_service.rs:998] start portable service
+[2026-12-04 13:51:05.395891 +08:00] INFO [src\server\portable_service.rs:276] Create shared memory, size: 8356032, flink: C:\ProgramData\RustDesk\portable_service_shmem\shared_memory_portable_service_15780_ef626a1e
+[2026-12-04 13:51:05.405684 +08:00] INFO [src\ipc.rs:753] Started ipc_portable_service server at path: \\.\pipe\RustDesk\query_portable_service
+[2026-12-04 13:51:05.850331 +08:00] INFO [libs\hbb_common\src\config.rs:1979] Preload peers done in 114.4µs, batch_count: 100, total: 0
+[2026-12-04 13:51:05.851166 +08:00] INFO [src\server.rs:715] server not started: 系统找不到指定的文件。 (os error 2), no_server: false
+[2026-12-04 13:51:05.851814 +08:00] INFO [src\server.rs:720] try start server
+[2026-12-04 13:51:05.854187 +08:00] INFO [src\ipc.rs:753] Started ipc server at path: \\.\pipe\RustDesk\query
+[2026-12-04 13:51:05.952475 +08:00] INFO [src\common.rs:748] Testing nat ...
+[2026-12-04 13:51:05.956218 +08:00] WARN [src\common.rs:2841] Failed to bind IPv6 socket: 向一个无法连接的网络尝试了一个套接字操作。 (os error 10051)
+[2026-12-04 13:51:05.999366 +08:00] ERROR [src\server.rs:171] printer service init failed: Failed to init printer driver
+[2026-12-04 13:51:05.999862 +08:00] INFO [src\rendezvous_mediator.rs:1323] Direct server listening on: Some(Ok([::]:21118))
+[2026-12-04 13:51:05.999910 +08:00] INFO [libs\scrap\src\common\codec.rs:1046] skip test av1
+[2026-12-04 13:51:06.000031 +08:00] INFO [src\rendezvous_mediator.rs:693] start rendezvous mediator of www.lyy9458.tech
+[2026-12-04 13:51:06.000639 +08:00] INFO [src\rendezvous_mediator.rs:413] start udp: www.lyy9458.tech:21116
+[2026-12-04 13:51:06.012954 +08:00] INFO [src\server\portable_service.rs:1380] Got portable service ipc connection
+[2026-12-04 13:51:06.031449 +08:00] ERROR [src\common.rs:2893] Failed to get public IPv6 address: Failed to resolve STUN ipv6 server address: stun.antisip.com:3478
+[2026-12-04 13:51:06.065491 +08:00] DEBUG [libs\hbb_common\src\udp.rs:68] Receive buf size of udp 0.0.0.0:0: Ok(65536)
+[2026-12-04 13:51:06.102658 +08:00] DEBUG [src\rendezvous_mediator.rs:459] Latency of www.lyy9458.tech:21116: 35.051ms
+[2026-12-04 13:51:06.102738 +08:00] INFO [src\rendezvous_mediator.rs:543] request_pk received from www.lyy9458.tech:21116
+[2026-12-04 13:51:06.105459 +08:00] DEBUG [src\common.rs:776] Got nat response from www.lyy9458.tech:21116: port=56622
+[2026-12-04 13:51:06.113241 +08:00] INFO [libs\scrap\src\common\hwcodec.rs:526] set hwcodec config
+[2026-12-04 13:51:06.113293 +08:00] DEBUG [libs\scrap\src\common\hwcodec.rs:527] HwCodecConfig { signature: 0, ram_encode: [], ram_decode: [CodecInfo { name: "h264", mc_name: None, format: H264, priority: 3, hwdevice: AV_HWDEVICE_TYPE_NONE }, CodecInfo { name: "hevc", mc_name: None, format: H265, priority: 3, hwdevice: AV_HWDEVICE_TYPE_NONE }], vram_encode: [], vram_decode: [] }
+[2026-12-04 13:51:06.186121 +08:00] DEBUG [src\common.rs:776] Got nat response from www.lyy9458.tech:21115: port=56622
+[2026-12-04 13:51:06.186362 +08:00] INFO [src\common.rs:795] Tested nat type: ASYMMETRIC in 233.7971ms
+[2026-12-04 13:51:06.243507 +08:00] INFO [libs\clipboard\src\context_send.rs:41] clipboard context for file transfer created.
+[2026-12-04 13:51:07.002387 +08:00] INFO [libs\scrap\src\common\hwcodec.rs:745] Check hwcodec config, exit with: exit code: 0
+[2026-12-04 13:51:15.976686 +08:00] DEBUG [src\rendezvous_mediator.rs:1113] Punch tcp hole to 60.12.34.26:63801
+[2026-12-04 13:51:16.049872 +08:00] DEBUG [src\rendezvous_mediator.rs:1121] Failed to connect to 60.12.34.26:63801: deadline has elapsed
+
+Caused by:
+    deadline has elapsed, librustdesk::rendezvous_mediator:src\rendezvous_mediator.rs:1121:13
+[2026-12-04 13:51:16.050163 +08:00] INFO [src\rendezvous_mediator.rs:1547] Server listening on: 172.172.8.80:56630
+[2026-12-04 13:51:19.051962 +08:00] DEBUG [src\rendezvous_mediator.rs:587] Stop reciprocal listen on Ok(0.0.0.0:60127) for remote 60.12.34.26:17565 with KCP, 3.0013333s elapsed: UDP reciprocal punch is timed out, no peer packet received, librustdesk::rendezvous_mediator:src\rendezvous_mediator.rs:587:21
+[2026-12-04 13:51:20.973354 +08:00] WARN [src\common.rs:1656] HTTP POST to http://www.lyy9458.tech:21114/api/sysinfo failed or 5xx (result: Err("reqwest::Error { kind: Request, url: \"http://www.lyy9458.tech:21114/api/sysinfo\", source: TimedOut }")), trying TCP proxy fallback
+[2026-12-04 13:51:20.973732 +08:00] DEBUG [src\common.rs:1493] Sending POST /api/sysinfo via TCP proxy to www.lyy9458.tech:21116
+[2026-12-04 13:51:21.594155 +08:00] WARN [src\common.rs:1671] TCP proxy fallback also failed: TCP proxy connection closed without response
+[2026-12-04 13:51:32.416676 +08:00] DEBUG [src\rendezvous_mediator.rs:1113] Punch tcp hole to 60.12.34.26:63806
+[2026-12-04 13:51:32.489966 +08:00] DEBUG [src\rendezvous_mediator.rs:1121] Failed to connect to 60.12.34.26:63806: deadline has elapsed
+
+Caused by:
+    deadline has elapsed, librustdesk::rendezvous_mediator:src\rendezvous_mediator.rs:1121:13
+[2026-12-04 13:51:32.490306 +08:00] INFO [src\rendezvous_mediator.rs:1547] Server listening on: 172.172.8.80:56634
+[2026-12-04 13:51:33.596841 +08:00] WARN [src\common.rs:1656] HTTP POST to http://www.lyy9458.tech:21114/api/heartbeat failed or 5xx (result: Err("reqwest::Error { kind: Request, url: \"http://www.lyy9458.tech:21114/api/heartbeat\", source: TimedOut }")), trying TCP proxy fallback
+[2026-12-04 13:51:33.597282 +08:00] DEBUG [src\common.rs:1493] Sending POST /api/heartbeat via TCP proxy to www.lyy9458.tech:21116
+[2026-12-04 13:51:34.050982 +08:00] INFO [src\rendezvous_mediator.rs:1590] Nothing connected to the hole punched to 60.12.34.26:63801
+[2026-12-04 13:51:34.212245 +08:00] WARN [src\common.rs:1671] TCP proxy fallback also failed: TCP proxy connection closed without response
+[2026-12-04 13:51:34.212323 +08:00] WARN [src\hbbs_http\sync.rs:258] Heartbeat failed: reqwest::Error { kind: Request, url: "http://www.lyy9458.tech:21114/api/heartbeat", source: TimedOut }
+[2026-12-04 13:51:35.483878 +08:00] DEBUG [src\rendezvous_mediator.rs:587] Stop reciprocal listen on Ok(0.0.0.0:60194) for remote 60.12.34.26:41424 with KCP, 3.0024392s elapsed: UDP reciprocal punch is timed out, no peer packet received, librustdesk::rendezvous_mediator:src\rendezvous_mediator.rs:587:21
+[2026-12-04 13:51:37.052228 +08:00] DEBUG [src\rendezvous_mediator.rs:1637] None of 1 punches to 60.12.34.26:63801 was met
+[2026-12-04 13:51:50.490013 +08:00] INFO [src\rendezvous_mediator.rs:1590] Nothing connected to the hole punched to 60.12.34.26:63806
+[2026-12-04 13:51:53.491941 +08:00] DEBUG [src\rendezvous_mediator.rs:1637] None of 1 punches to 60.12.34.26:63806 was met
+[2026-12-04 13:53:33.609655 +08:00] WARN [src\common.rs:1656] HTTP POST to http://www.lyy9458.tech:21114/api/sysinfo failed or 5xx (result: Err("reqwest::Error { kind: Request, url: \"http://www.lyy9458.tech:21114/api/sysinfo\", source: TimedOut }")), trying TCP proxy fallback
+[2026-12-04 13:53:33.610022 +08:00] DEBUG [src\common.rs:1493] Sending POST /api/sysinfo via TCP proxy to www.lyy9458.tech:21116
+[2026-12-04 13:53:34.220303 +08:00] WARN [src\common.rs:1671] TCP proxy fallback also failed: TCP proxy connection closed without response
+[2026-12-04 13:55:50.968717 +08:00] WARN [src\common.rs:1656] HTTP POST to http://www.lyy9458.tech:21114/api/sysinfo failed or 5xx (result: Err("reqwest::Error { kind: Request, url: \"http://www.lyy9458.tech:21114/api/sysinfo\", source: TimedOut }")), trying TCP proxy fallback
+[2026-12-04 13:55:50.969097 +08:00] DEBUG [src\common.rs:1493] Sending POST /api/sysinfo via TCP proxy to www.lyy9458.tech:21116
+[2026-12-04 13:55:51.590565 +08:00] WARN [src\common.rs:1671] TCP proxy fallback also failed: TCP proxy connection closed without response
+[2026-12-04 13:57:07.726125 +08:00] DEBUG [libs\clipboard\src\platform\windows.rs:1120] client_format_list called, client id: 0, format_list: [(49372, "FileGroupDescriptorW"), (49259, "FileContents")]

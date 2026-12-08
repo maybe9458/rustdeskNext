@@ -1632,6 +1632,7 @@ bool option2bool(String option, String value) {
 String bool2option(String option, bool b) {
   String res;
   if (option.startsWith('enable-') &&
+      option != kOptionEnableCheckUpdate &&
       option != kOptionEnableUdpPunch &&
       option != kOptionEnableIpv6Punch &&
       option != kOptionEnableWebrtc) {
@@ -2592,84 +2593,6 @@ connectMainDesktop(String id,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay);
   }
-}
-
-String codeServiceErrorText(String kind, {String message = ''}) {
-  switch (kind) {
-    case 'not_configured':
-      return translate('Code service is not configured');
-    case 'invalid_config':
-      return translate('Code service URL is invalid');
-    case 'invalid_request':
-      return translate('Code service rejected the request');
-    case 'invalid_code':
-      return translate('Please enter an 8-digit code');
-    case 'code_not_found':
-      return translate('Code not found');
-    case 'code_expired':
-      return translate('Code expired');
-    case 'code_conflict':
-      return translate('Code conflict, please try again');
-    case 'invalid_device_id':
-    case 'invalid_device_key':
-      return translate('Device is not ready, please try again');
-    case 'rate_limited':
-      return translate('Too many attempts, please try again later');
-    case 'unauthorized':
-      return translate('Code service rejected the request');
-    case 'service_unavailable':
-      return translate('Code service unavailable');
-    case 'service_error':
-      return message.isNotEmpty
-          ? message
-          : translate('Code service returned an invalid response');
-    default:
-      return message.isNotEmpty ? message : translate('Code service error');
-  }
-}
-
-String codeServiceErrorTextFromData(Map<String, dynamic> data) {
-  return codeServiceErrorText(
-    data['error']?.toString() ?? '',
-    message: data['message']?.toString() ?? '',
-  );
-}
-
-/// Resolves an 8-digit code to the peer's device ID.
-/// Non-8-digit input is returned unchanged so normal IDs keep working.
-Future<String?> resolveCodeInput(String input) async {
-  final normalized = input.replaceAll(RegExp(r'\s'), '');
-  if (!RegExp(r'^[0-9]{8}$').hasMatch(normalized)) {
-    return normalized;
-  }
-  String raw;
-  try {
-    raw = await bind.mainResolveCode(code: normalized);
-  } catch (_) {
-    showToast(translate('Code service unavailable'));
-    return null;
-  }
-  Map<String, dynamic> data = const {};
-  try {
-    final decoded = jsonDecode(raw);
-    if (decoded is Map) {
-      data = Map<String, dynamic>.from(decoded);
-    }
-  } catch (_) {}
-  if (data.isEmpty) {
-    showToast(translate('Code service returned an invalid response'));
-    return null;
-  }
-  if (data['ok'] == true) {
-    final deviceId = (data['device_id']?.toString() ?? '').trim();
-    if (deviceId.isNotEmpty) {
-      return deviceId;
-    }
-    showToast(translate('Code service returned an invalid response'));
-    return null;
-  }
-  showToast(codeServiceErrorTextFromData(data));
-  return null;
 }
 
 /// Connect to a peer with [id].

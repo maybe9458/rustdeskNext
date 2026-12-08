@@ -1,45 +1,21 @@
-# 服务端部署：hbbs + 8 位码 sidecar
+# 服务端部署
 
-目标拓扑：
-
-```text
-客户端 A ──┐
-           ├── hbbs（仅信令/打洞）──> A、B 直接 P2P
-客户端 B ──┘
-
-客户端 ── code sidecar（只做 8 位码映射，不转发会话）
-```
-
-**不部署 hbbr。** hbbs 启动时不要传 `-r/--relay-servers`，日志里应出现
-`relay-servers=[]` 和 `ALWAYS_USE_RELAY=N`。21117/TCP 和 21119/TCP
-必须保持关闭。
-
-## 端口
+两端先通过 hbbs 按设备 ID 尝试原生直连。失败后，会话协调服务向两端分配临时 EasyTier 网络。EasyTier 引导节点协助交换打洞信息，桌面数据走两端的 EasyTier 直连。
 
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
-| 21115 | TCP | hbbs NAT 类型检测 |
-| 21116 | TCP | hbbs 信令 |
-| 21116 | UDP | hbbs 打洞/心跳 |
+| 21115 | TCP | hbbs NAT 检测 |
+| 21116 | TCP、UDP | hbbs 信令、打洞、心跳 |
 | 21118 | TCP | hbbs WebSocket 信令 |
-| 8080 | TCP | 8 位码 sidecar（生产环境建议换 HTTPS） |
+| 443 | TCP | Nginx 提供会话协调接口 |
+| 11010 | TCP、UDP | EasyTier 引导节点 |
+| 8081 | 本机 TCP | Nginx 到会话协调服务 |
 
-## 域名
-
-当前客户端默认使用 `www.lyy9458.tech`，它的 A 记录指向
-`82.156.122.168`：
-
-- hbbs 仍走 `21115/21116/21118`，不经过 80/443 上的 nginx。
-- sidecar 走 `http://www.lyy9458.tech:8080`。
-- 不要给该域名开 CDN 代理；21116、8080 这类非标准端口会被代理中断。
-- 如果以后想分得更清楚，可以再加 `hbbs.lyy9458.tech` 和
-  `code.lyy9458.tech` 的 A 记录，然后改
-  [`src/rustdesknext_defaults.rs`](../src/rustdesknext_defaults.rs)。
+客户端默认使用 `www.lyy9458.tech`。已有 hbbs 服务可以继续使用当前配置和持久化密钥。
 
 ## hbbs
 
-从 `rustdesk/rustdesk-server` 的 release 下载 `1.1.16` Linux amd64 包，
-只安装 `hbbs`，不要安装/启动 `hbbr`。
+首次部署时，从 [rustdesk-server 的发行页](https://github.com/rustdesk/rustdesk-server/releases) 获取匹配架构的包，只部署 `hbbs`。
 
 ```bash
 install -d -o root -g root -m 0755 /opt/rustdeskNext
@@ -78,92 +54,72 @@ WantedBy=multi-user.target
 `id_ed25519`/`id_ed25519.pub`，并用该公钥限制客户端。客户端需要填写
 同一份公钥；公钥在 `/opt/rustdeskNext/hbbs/id_ed25519.pub`。
 
-## sidecar
+## 会话协调服务
 
 ```bash
-cd code-service
-cargo build --release
-install -d -o rustdesknext -g rustdesknext -m 0750 /opt/rustdeskNext/code-service
-install -o rustdesknext -g rustdesknext -m 0755 \
-  target/release/rustdesknext-code-service \
-  /opt/rustdeskNext/code-service/rustdesknext-code-service
+cargo build --release --locked --manifest-path session-service/Cargo.toml
+install -d -m 0755 /opt/rustdeskNext/session-service
+install -m 0755 session-service/target/release/rustdesknext-session-service /opt/rustdeskNext/session-service/
 ```
 
-`/etc/systemd/system/rustdesk-code.service`：
+将以下内容保存为 `/etc/systemd/system/rustdesk-session.service`。
 
 ```ini
 [Unit]
-Description=rustdeskNext 8-digit code service
+Description=RustDeskNext EasyTier session coordination
 After=network-online.target
-Wants=network-online.target
 
 [Service]
-Type=simple
 User=rustdesknext
 Group=rustdesknext
-WorkingDirectory=/opt/rustdeskNext/code-service
-Environment=CODE_SERVICE_BIND=0.0.0.0:8080
-# Environment=CODE_SERVICE_TOKEN=change-me
-ExecStart=/opt/rustdeskNext/code-service/rustdesknext-code-service
-Restart=always
-RestartSec=3
-LimitNOFILE=65536
+Environment=SESSION_SERVICE_BIND=127.0.0.1:8081
+ExecStart=/opt/rustdeskNext/session-service/rustdesknext-session-service
+Restart=on-failure
 NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-ProtectHome=true
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-启用：
+将这个 location 加进现有域名的 HTTPS server 块。
+
+```nginx
+location = /v1/easytier {
+    client_max_body_size 4k;
+    proxy_pass http://127.0.0.1:8081;
+}
+```
+
+## EasyTier 引导节点
+
+从 [EasyTier v2.7.1](https://github.com/EasyTier/EasyTier/releases/tag/v2.7.1) 下载匹配服务器架构的 Linux 压缩包。将其中的 `easytier-core` 安装到 `/opt/rustdeskNext/easytier/`，开放 `11010/TCP` 和 `11010/UDP`，使用以下 systemd 单元。
+
+```ini
+[Unit]
+Description=RustDeskNext EasyTier signaling
+After=network-online.target
+
+[Service]
+User=rustdesknext
+Group=rustdesknext
+ExecStart=/opt/rustdeskNext/easytier/easytier-core --no-tun --listeners tcp://0.0.0.0:11010 udp://0.0.0.0:11010 --rpc-portal 127.0.0.1:0 --disable-relay-data --relay-all-peer-rpc
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## 上线验证
 
 ```bash
 systemctl daemon-reload
-systemctl enable --now rustdesk-hbbs.service rustdesk-code.service
+systemctl enable --now rustdesk-session.service rustdesk-easytier.service
+nginx -t && systemctl reload nginx
+curl -fsS http://127.0.0.1:8081/healthz
+ss -lntup | grep -E ':(443|8081|11010|21115|21116|21118)\b'
 ```
 
-## 客户端配置
+Windows Flutter 构建会下载并校验 EasyTier v2.7.1，把 `easytier-core.exe`、`easytier-cli.exe`、DLL 和驱动放进成品。在 Windows 上运行 `python build.py --flutter --portable`，可生成单文件便携版 `rustdesk-2.0.0-portable.exe`。备用连接需要创建虚拟网卡，验证时请在两台机器上以管理员身份运行便携版。被控端配置 IP 白名单时，仍使用原生连接来按真实来源 IP 校验。首页右下角通过独立 STUN 测试显示 UDP NAT 类型。
 
-客户端已经把下列值编译成默认值，见
-[`src/rustdesknext_defaults.rs`](../src/rustdesknext_defaults.rs)，首次启动
-不需要手动填写：
-
-- ID/信令服务器：`www.lyy9458.tech`（默认 21116 端口）
-- Key：`s2yrLUjoE+JW+VTAZT3UoBmq4TwSrHSo0kpvUX2nw1U=`
-- Relay Server：留空
-- 首页 8 位码卡片的 sidecar 地址：`http://www.lyy9458.tech:8080`
-
-设置页里手动填写的值优先级更高。换服务器时，改上面文件里的三个常量并
-重新编译，或者在每台客户端的设置页里覆盖。启动时如果发现旧的
-`relay-server` 非空，客户端会主动清空，避免回退到中继。
-
-如果 sidecar 设置了 `CODE_SERVICE_TOKEN`，客户端还要设置同值的
-`code-service-token`（目前没有编译默认值）。
-
-## 迁移与备份
-
-换服务器或云主机到期前，把下面两个文件加密备份到另一台机器：
-
-```text
-/opt/rustdeskNext/hbbs/id_ed25519
-/opt/rustdeskNext/hbbs/id_ed25519.pub
-```
-
-新服务器恢复这两个文件后再启动 hbbs，客户端里的 Key 才继续有效。丢失
-`id_ed25519` 会生成新 Key，所有客户端都要换 Key 或重新编译。sidecar 的
-码只存在内存里，重启即失效，不需要备份。
-
-## 验证
-
-```bash
-curl http://www.lyy9458.tech:8080/healthz
-ss -lntup | grep -E ':(21115|21116|21118|8080)\b'
-ss -lntup | grep -E ':(21117|21119)\b' || echo 'relay ports closed'
-journalctl -u rustdesk-hbbs.service -n 30 --no-pager
-journalctl -u rustdesk-code.service -n 30 --no-pager
-```
-
-外网验证时，`21115/21116/21118` 的 TCP 和 `21116/UDP`、`8080/TCP` 都要在
-云厂商安全组放行；安全组未放行时，端口探测可能被云网络表现为“能连上但无响应”。
+用两台新版 Windows 客户端验证设备 ID 原生直连、原生失败后 EasyTier 接通、关闭远控会话后 EasyTier 退出。新版验证通过并替换旧客户端后，再停用原有 `rustdesk-code.service`。迁移 hbbs 时应一并保留现有的 `id_ed25519` 和 `id_ed25519.pub`。

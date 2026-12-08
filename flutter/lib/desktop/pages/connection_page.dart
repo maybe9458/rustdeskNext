@@ -16,7 +16,6 @@ import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
-import '../../common/widgets/code_service_card.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
@@ -36,6 +35,7 @@ class OnlineStatusWidget extends StatefulWidget {
 class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   final _svcStopped = Get.find<RxBool>(tag: 'stop-service');
   final _svcIsUsingPublicServer = true.obs;
+  final _natType = 'detecting'.obs;
   Timer? _updateTimer;
 
   double get em => 14.0;
@@ -67,6 +67,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   @override
   Widget build(BuildContext context) {
     final isIncomingOnly = bind.isIncomingOnly();
+    final isOutgoingOnly = bind.isOutgoingOnly();
     startServiceWidget() => Offstage(
           offstage: !_svcStopped.value,
           child: InkWell(
@@ -138,19 +139,40 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
           ],
         );
 
+    statusRow() => isWindows
+        ? Row(
+            children: [
+              Expanded(
+                child: isOutgoingOnly ? const SizedBox.shrink() : basicWidget(),
+              ),
+              Tooltip(
+                message: translate('Local UDP NAT type'),
+                child: Text(
+                  _natType.value == 'detecting'
+                      ? 'NAT · ${translate("Detecting...")}'
+                      : _natType.value == 'unknown'
+                          ? 'NAT · ${translate("Unknown NAT type")}'
+                          : _natType.value,
+                  style: TextStyle(fontSize: em),
+                ).marginOnly(right: em),
+              ),
+            ],
+          )
+        : basicWidget();
+
     return Container(
       height: height,
       child: Obx(() => isIncomingOnly
           ? Column(
               children: [
-                basicWidget(),
+                statusRow(),
                 Align(
                         child: startServiceWidget(),
                         alignment: Alignment.centerLeft)
                     .marginOnly(top: 2.0, left: 22.0),
               ],
             )
-          : basicWidget()),
+          : statusRow()),
     ).paddingOnly(right: isIncomingOnly ? 8 : 0);
   }
 
@@ -169,6 +191,10 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   }
 
   updateStatus() async {
+    if (isWindows && _natType.value == 'detecting') {
+      _natType.value = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
+    }
+    if (bind.isOutgoingOnly()) return;
     final status =
         jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
     final statusNum = status['status_num'] as int;
@@ -320,8 +346,8 @@ class _ConnectionPageState extends State<ConnectionPage>
             Expanded(child: PeerTabPage()),
           ],
         ).paddingOnly(left: 12.0)),
-        if (!isOutgoingOnly) const Divider(height: 1),
-        if (!isOutgoingOnly) OnlineStatusWidget()
+        if (isWindows || !isOutgoingOnly) const Divider(height: 1),
+        if (isWindows || !isOutgoingOnly) OnlineStatusWidget()
       ],
     );
   }
@@ -333,8 +359,8 @@ class _ConnectionPageState extends State<ConnectionPage>
       bool isViewCamera = false,
       bool isTerminal = false,
       bool isTcpTunneling = false}) async {
-    final id = await resolveCodeInput(_idController.id);
-    if (!mounted || id == null) return;
+    final id = _idController.id;
+    if (!mounted) return;
     connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
@@ -351,8 +377,8 @@ class _ConnectionPageState extends State<ConnectionPage>
         MenuEntryButton<String>(
           childBuilder: (style) => Text(translate(title), style: style),
           proc: () async {
-            final id = await resolveCodeInput(_idController.id);
-            if (!mounted || id == null) return;
+            final id = _idController.id;
+            if (!mounted) return;
             connect(context, id,
                 loginMethod: 'request-approval',
                 isFileTransfer: isFileTransfer,
@@ -391,8 +417,6 @@ class _ConnectionPageState extends State<ConnectionPage>
       child: Ink(
         child: Column(
           children: [
-            const CodeServiceCard(),
-            const SizedBox(height: 12),
             getConnectionPageTitle(context, false).marginOnly(bottom: 15),
             Row(
               children: [
@@ -473,7 +497,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
-                                  : translate('Enter remote ID or 8-digit code'),
+                                  : translate('Enter Remote ID'),
                               contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 15, vertical: 13)),
                           controller: fieldTextEditingController,

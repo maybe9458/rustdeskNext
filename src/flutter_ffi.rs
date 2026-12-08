@@ -1239,6 +1239,10 @@ pub fn main_http_request(url: String, method: String, body: Option<String>, head
 }
 
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
+    #[cfg(target_os = "windows")]
+    if key == "runtime-udp-nat-type" {
+        return SyncReturn(crate::easytier_fallback::local_nat_type().to_owned());
+    }
     SyncReturn(get_local_option(key))
 }
 
@@ -1418,18 +1422,6 @@ pub fn main_clip_cursor(
 
 pub fn main_get_my_id() -> String {
     get_id()
-}
-
-pub fn main_get_my_code() -> String {
-    crate::code_service::get_my_code_json()
-}
-
-pub fn main_resolve_code(code: String) -> String {
-    crate::code_service::resolve_code_json(&code)
-}
-
-pub fn main_revoke_code(code: String) -> String {
-    crate::code_service::revoke_code_json(&code)
 }
 
 pub fn main_get_uuid() -> String {

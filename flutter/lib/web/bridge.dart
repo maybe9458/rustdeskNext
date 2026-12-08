@@ -1038,30 +1038,6 @@ class RustdeskImpl {
     return Future(() => js.context.callMethod('getByName', ['my_id']));
   }
 
-  Future<String> mainGetMyCode({dynamic hint}) {
-    return Future(() => jsonEncode({
-          'ok': false,
-          'error': 'service_unavailable',
-          'message': 'Code service is unavailable on web',
-        }));
-  }
-
-  Future<String> mainResolveCode({required String code, dynamic hint}) {
-    return Future(() => jsonEncode({
-          'ok': false,
-          'error': 'service_unavailable',
-          'message': 'Code service is unavailable on web',
-        }));
-  }
-
-  Future<String> mainRevokeCode({required String code, dynamic hint}) {
-    return Future(() => jsonEncode({
-          'ok': false,
-          'error': 'service_unavailable',
-          'message': 'Code service is unavailable on web',
-        }));
-  }
-
   Future<String> mainGetUuid({dynamic hint}) {
     return Future(() => js.context.callMethod('getByName', ['uuid']));
   }

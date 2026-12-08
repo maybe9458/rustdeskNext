@@ -1,8 +1,8 @@
-use hbb_common::config::{Config, DEFAULT_SETTINGS};
+use base::config::keys::{OPTION_ENABLE_CHECK_UPDATE, OPTION_ENABLE_UDP_PUNCH};
+use hbb_common::config::{Config, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS};
 
 const RENDEZVOUS_SERVER: &str = "www.lyy9458.tech";
 const SERVER_KEY: &str = "s2yrLUjoE+JW+VTAZT3UoBmq4TwSrHSo0kpvUX2nw1U=";
-const CODE_SERVICE_URL: &str = "http://www.lyy9458.tech:8080";
 
 /// Seed the rustdeskNext deployment defaults before any option is read.
 ///
@@ -11,6 +11,14 @@ const CODE_SERVICE_URL: &str = "http://www.lyy9458.tech:8080";
 /// Change the constants above and rebuild to ship a different deployment, or
 /// override the matching options in the client settings.
 pub(crate) fn apply() {
+    if let Ok(mut defaults) = DEFAULT_LOCAL_SETTINGS.write() {
+        defaults
+            .entry(OPTION_ENABLE_CHECK_UPDATE.to_owned())
+            .or_insert_with(|| "N".to_owned());
+        defaults
+            .entry(OPTION_ENABLE_UDP_PUNCH.to_owned())
+            .or_insert_with(|| "Y".to_owned());
+    }
     if let Ok(mut defaults) = DEFAULT_SETTINGS.write() {
         defaults
             .entry("custom-rendezvous-server".to_owned())
@@ -18,9 +26,6 @@ pub(crate) fn apply() {
         defaults
             .entry("key".to_owned())
             .or_insert_with(|| SERVER_KEY.to_owned());
-        defaults
-            .entry("code-service-url".to_owned())
-            .or_insert_with(|| CODE_SERVICE_URL.to_owned());
     }
     // rustdeskNext has no hbbr. Drop a relay left behind by an older config so
     // no session can be routed through one.

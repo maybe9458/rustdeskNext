@@ -195,15 +195,19 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
-        match Client::start(
+        let result = Client::start(
             &self.handler.get_id(),
             key,
             token,
             conn_type,
             self.handler.clone(),
         )
-        .await
-        {
+        .await;
+        #[cfg(target_os = "windows")]
+        let (_easytier_process, result) =
+            crate::easytier_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
+
+        match result {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
                 self.handler
                     .connection_round_state

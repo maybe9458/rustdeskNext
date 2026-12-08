@@ -9,6 +9,7 @@ import zipfile
 import urllib.request
 import shutil
 import hashlib
+import io
 import re
 import subprocess
 import argparse
@@ -869,7 +870,46 @@ def build_flutter_arch_manjaro(version, features):
     system2('HBB=`pwd`/.. FLUTTER=1 makepkg -f')
 
 
-def build_flutter_windows(version, features, skip_portable_pack):
+def bundle_windows_easytier(destination, architecture):
+    version = "2.7.1"
+    archives = {
+        "x64": ("x86_64", "6279ce18906f345345780b2f0c507125fcae861a54c45cc62efe58d5312de46b"),
+        "arm64": ("arm64", "5f6f72024df93c17fa98719569b769298cb72cf528e74378f343ac4d136a4003"),
+    }
+    release_arch, expected_hash = archives[architecture]
+    archive_name = f"easytier-windows-{release_arch}-v{version}.zip"
+    repo = "https://github.com/EasyTier/EasyTier"
+    required_files = {"easytier-core.exe", "easytier-cli.exe", "wintun.dll"}
+    destination = Path(destination)
+
+    with urllib.request.urlopen(f"{repo}/releases/download/v{version}/{archive_name}", timeout=60) as response:
+        archive_bytes = response.read()
+    if hashlib.sha256(archive_bytes).hexdigest() != expected_hash:
+        raise ValueError(f"Invalid EasyTier archive SHA-256: {archive_name}")
+
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        files = {}
+        for entry in archive.infolist():
+            name = pathlib.PurePosixPath(entry.filename).name
+            if entry.is_dir() or (name not in required_files and not name.endswith((".dll", ".sys"))):
+                continue
+            if name in files:
+                raise ValueError(f"Multiple copies of {name} in {archive_name}")
+            files[name] = entry
+        missing = required_files - files.keys()
+        if missing:
+            raise ValueError(f"Missing EasyTier files in {archive_name}: {', '.join(sorted(missing))}")
+
+        license_url = f"https://raw.githubusercontent.com/EasyTier/EasyTier/v{version}/LICENSE"
+        with urllib.request.urlopen(license_url, timeout=60) as response:
+            license_text = response.read()
+        for name, entry in files.items():
+            with archive.open(entry) as source, (destination / name).open("wb") as target:
+                shutil.copyfileobj(source, target)
+        (destination / "EasyTier-LICENSE.txt").write_bytes(license_text)
+
+
+def build_flutter_windows(version, features, skip_portable_pack, portable):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
         if not os.path.exists("target/release/librustdesk.dll"):
@@ -880,6 +920,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
+    bundle_windows_easytier(flutter_build_dir_2, win_arch)
     if skip_portable_pack:
         return
     os.chdir('libs/portable')
@@ -887,17 +928,10 @@ def build_flutter_windows(version, features, skip_portable_pack):
     system2(
         f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/rustdesk.exe')
     os.chdir('../..')
-    if os.path.exists('./rustdesk_portable.exe'):
-        os.replace('./target/release/rustdesk-portable-packer.exe',
-                   './rustdesk_portable.exe')
-    else:
-        os.rename('./target/release/rustdesk-portable-packer.exe',
-                  './rustdesk_portable.exe')
-    print(
-        f'output location: {os.path.abspath(os.curdir)}/rustdesk_portable.exe')
-    os.rename('./rustdesk_portable.exe', f'./rustdesk-{version}-install.exe')
-    print(
-        f'output location: {os.path.abspath(os.curdir)}/rustdesk-{version}-install.exe')
+    package_type = "portable" if portable else "install"
+    output = Path(f"rustdesk-{version}-{package_type}.exe").resolve()
+    os.replace("target/release/rustdesk-portable-packer.exe", output)
+    print(f"output location: {output}")
 
 
 def main():
@@ -944,7 +978,7 @@ def main():
         os.chdir('../../..')
 
         if flutter:
-            build_flutter_windows(version, features, args.skip_portable_pack)
+            build_flutter_windows(version, features, args.skip_portable_pack, portable)
             return
         system2('cargo build --locked --release --features ' + features)
         # system2('upx.exe target/release/rustdesk.exe')
