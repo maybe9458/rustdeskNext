@@ -1239,7 +1239,7 @@ pub fn main_http_request(url: String, method: String, body: Option<String>, head
 }
 
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     if key == "runtime-udp-nat-type" {
         return SyncReturn(crate::easytier_fallback::local_nat_type().to_owned());
     }

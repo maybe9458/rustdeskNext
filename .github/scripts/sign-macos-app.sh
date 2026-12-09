@@ -24,10 +24,12 @@ if [[ -d "$frameworks_path" ]]; then
   done < <(find "$frameworks_path" -depth -type d -name '*.framework' -print0)
 fi
 
-service_path="$app_path/Contents/MacOS/service"
-if [[ -f "$service_path" ]]; then
-  codesign "${sign_args[@]}" "$service_path"
-fi
+for executable in service easytier-core easytier-cli; do
+  code="$app_path/Contents/MacOS/$executable"
+  if [[ -f "$code" ]]; then
+    codesign "${sign_args[@]}" "$code"
+  fi
+done
 
 codesign "${sign_args[@]}" --generate-entitlement-der \
   --entitlements "$entitlements" "$app_path"

@@ -389,7 +389,7 @@ impl Client {
         interface.update_received(false);
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {
             Err(err) => {
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 if err.is::<crate::easytier_fallback::NativeDirectUnavailable>() {
                     return Err(err);
                 }
@@ -1346,7 +1346,7 @@ impl Client {
         // rustdeskNext: relay is disabled. A failed direct attempt fails closed.
         if conn.is_err() {
             interface.update_direct(Some(false));
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             if conn_type == ConnType::DEFAULT_CONN && !interface.is_force_relay() {
                 return Err(crate::easytier_fallback::NativeDirectUnavailable {
                     signed_peer: signed_id_pk,

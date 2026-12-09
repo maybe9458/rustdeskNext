@@ -12,6 +12,9 @@ on:
       desktop-x64-only:
         type: boolean
         default: false
+      include-linux-x64:
+        type: boolean
+        default: false
       publish-update-metadata:
         type: boolean
         default: false
@@ -56,7 +59,7 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
-  VERSION: "2.0.0"
+  VERSION: "2.0.1"
   NDK_VERSION: "r28c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
@@ -1889,31 +1892,17 @@ jobs:
             signed-apk/rustdesk-${{ env.VERSION }}-universal${{ env.suffix }}.apk
 
   build-rustdesk-linux:
-    if: ${{ !inputs.desktop-x64-only }}
+    if: ${{ !inputs.desktop-x64-only || inputs.include-linux-x64 }}
     needs: [generate-bridge]
     name: build rustdesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
     strategy:
       fail-fast: false
       matrix:
-        # use a high level qemu-user-static
-        job:
-          - {
-              arch: x86_64,
-              target: x86_64-unknown-linux-gnu,
-              distro: ubuntu18.04,
-              on: ubuntu-22.04,
-              deb_arch: amd64,
-              vcpkg-triplet: x64-linux,
-            }
-          - {
-              arch: aarch64,
-              target: aarch64-unknown-linux-gnu,
-              distro: ubuntu18.04,
-              on: ubuntu-22.04-arm,
-              deb_arch: arm64,
-              vcpkg-triplet: arm64-linux,
-            }
+        job: >-
+          ${{ fromJSON(format('[{0}{1}]',
+          '{"arch":"x86_64","target":"x86_64-unknown-linux-gnu","distro":"ubuntu18.04","on":"ubuntu-22.04","deb_arch":"amd64","vcpkg-triplet":"x64-linux"}',
+          !inputs.desktop-x64-only && ',{"arch":"aarch64","target":"aarch64-unknown-linux-gnu","distro":"ubuntu18.04","on":"ubuntu-22.04-arm","deb_arch":"arm64","vcpkg-triplet":"arm64-linux"}' || '')) }}
     steps:
       - name: Export GitHub Actions cache environment variables
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
@@ -2184,6 +2173,10 @@ jobs:
               mv "$name" "${name%%.deb}-${{ matrix.job.arch }}.deb"
             done
 
+            if [[ "${{ inputs.desktop-x64-only }}" == "true" ]]; then
+              exit 0
+            fi
+
             # The rpm must carry libdrmtap, and must not inherit its glibc requirement: the spec
             # excludes /usr/lib/rustdesk from auto-requires, so hosts whose glibc is older than the
             # runner's still install it. Everything else here is built against this container's
@@ -2231,8 +2224,8 @@ jobs:
             done
 
       # build.py can exit 0 on some inner failures, so check the artifact rather than the status:
-      # the deb must carry libdrmtap and a binary that dlopens it.
-      - name: Check the deb carries libdrmtap
+      # check that the deb includes the required runtime files.
+      - name: Verify Linux deb contents
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
         run: |
           set -euo pipefail
@@ -2255,6 +2248,12 @@ jobs:
             exit 1
           fi
           rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
+          for helper in easytier-core easytier-cli; do
+            if [ ! -x "/tmp/deb/usr/share/rustdesk/$helper" ]; then
+              echo "::error::$deb is missing executable $helper"
+              exit 1
+            fi
+          done
           if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so; then
             echo "::error::$deb was not built with the drm feature"
             exit 1
@@ -2279,12 +2278,13 @@ jobs:
         with:
           name: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb
           path: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb
+          if-no-files-found: error
 
       # only x86_64 for arch since we can not find newest arm64 docker image to build
       # old arch image does not make sense for arch since it is "arch" which always update to date
       # and failed to makepkg arm64 on x86_64
       - name: Patch archlinux PKGBUILD
-        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
+        if: ${{ !inputs.desktop-x64-only && matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true' }}
         run: |
           sed -i "s/x86_64/${{ matrix.job.arch }}/g" res/PKGBUILD
           if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
@@ -2292,7 +2292,7 @@ jobs:
           fi
 
       - name: Build archlinux package
-        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
+        if: ${{ !inputs.desktop-x64-only && matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true' }}
         uses: rustdesk-org/arch-makepkg-action@04200739ed1d0bf6f2188b6736b26a767c57a7f9 # no release tag; commit 2026-05-26
         with:
           packages:
@@ -2301,7 +2301,7 @@ jobs:
 
       # PKGBUILD skips libdrmtap when it finds none, so check the package like the deb and the rpms.
       - name: Check the archlinux package carries libdrmtap
-        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
+        if: ${{ !inputs.desktop-x64-only && matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true' }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -2320,7 +2320,7 @@ jobs:
         shell: bash
 
       - name: Publish archlinux package
-        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
+        if: ${{ !inputs.desktop-x64-only && matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true' }}
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           prerelease: true
@@ -2575,7 +2575,7 @@ jobs:
     name: Build appimage ${{ matrix.job.target }}
     needs: [build-rustdesk-linux]
     runs-on: ubuntu-22.04
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && !inputs.desktop-x64-only }}
     strategy:
       fail-fast: false
       matrix:

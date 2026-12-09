@@ -1,26 +1,29 @@
-use crate::{
-    client::Client,
-    decode_id_pk, encode64, get_rs_pk,
-    kcp_stream::KcpStream,
-    server::{self, ServerPtr},
-};
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use crate::server::{self, ServerPtr};
+use crate::{client::Client, decode_id_pk, encode64, get_rs_pk, kcp_stream::KcpStream};
+#[cfg(target_os = "windows")]
+use hbb_common::tokio::net::TcpSocket;
 use hbb_common::{
     anyhow::{anyhow, Context},
     bail,
     config::{self, Config},
-    log,
     sodiumoxide::crypto::sign,
     tokio::{
-        self,
-        net::{TcpListener, TcpSocket, TcpStream},
+        net::TcpStream,
         process::{Child, Command},
-        time::{sleep, timeout, Instant},
+        time::{sleep, timeout},
     },
     ResultType, Stream,
 };
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use hbb_common::{
+    log,
+    tokio::{self, net::TcpListener},
+};
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use std::collections::HashMap;
 use std::{
-    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::Stdio,
@@ -31,7 +34,16 @@ use uuid::Uuid;
 const JOIN_TIMEOUT: Duration = Duration::from_secs(28);
 const DESKTOP_PORT: u16 = 41238;
 const HOST: &str = "www.lyy9458.tech";
+#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+const CORE_EXECUTABLE: &str = "easytier-core.exe";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const CORE_EXECUTABLE: &str = "easytier-core";
+#[cfg(target_os = "windows")]
+const CLI_EXECUTABLE: &str = "easytier-cli.exe";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const CLI_EXECUTABLE: &str = "easytier-cli";
 
 type ConnectionResult = ResultType<(
     (
@@ -76,11 +88,13 @@ struct Offer {
     target_ip: Ipv4Addr,
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Deserialize)]
 struct Inbox {
     offers: Vec<Offer>,
 }
 
+#[derive(Clone)]
 struct Coordinator {
     http: reqwest::Client,
     url: reqwest::Url,
@@ -90,9 +104,9 @@ struct Coordinator {
 
 impl Coordinator {
     fn new() -> ResultType<Self> {
-        let executable = std::env::current_exe()?.with_file_name("easytier-core.exe");
+        let executable = std::env::current_exe()?.with_file_name(CORE_EXECUTABLE);
         if !executable.is_file() {
-            bail!("EasyTier fallback is unavailable: easytier-core.exe is missing");
+            bail!("EasyTier fallback is unavailable: {CORE_EXECUTABLE} is missing");
         }
         let configured = Config::get_option("easytier-session-url");
         let url = if configured.is_empty() {
@@ -160,7 +174,7 @@ impl Coordinator {
         Ok(response.error_for_status()?.json().await?)
     }
 
-    fn launch(&self, offer: &Offer, ip: Ipv4Addr) -> ResultType<Child> {
+    fn launch(&self, offer: &Offer, ip: Ipv4Addr, extra_args: &[&str]) -> ResultType<Child> {
         let (a, b) = (u32::from(offer.initiator_ip), u32::from(offer.target_ip));
         if a & 3 != 1
             || a.checked_add(1) != Some(b)
@@ -181,6 +195,8 @@ impl Coordinator {
                 command.env_remove(key);
             }
         }
+        #[cfg(target_os = "windows")]
+        command.args(["--rpc-portal", "127.0.0.1:0"]);
         command
             .args([
                 "--instance-name",
@@ -193,18 +209,18 @@ impl Coordinator {
                 &self.bootstrap,
                 "--p2p-only",
                 "--disable-relay-data",
-                "--rpc-portal",
-                "127.0.0.1:0",
                 "--listeners",
                 "udp://0.0.0.0:0",
                 "tcp://0.0.0.0:0",
             ])
+            .args(extra_args)
             .env("ET_NETWORK_SECRET", &offer.network_secret)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true);
+        #[cfg(target_os = "windows")]
+        command.creation_flags(CREATE_NO_WINDOW);
         command
             .spawn()
             .context("Could not start EasyTier")
@@ -218,7 +234,7 @@ fn is_hex(value: &str, length: usize) -> bool {
 
 fn check_process(child: &mut Child) -> ResultType<()> {
     if let Some(status) = child.try_wait()? {
-        bail!("EasyTier stopped before connecting ({status}); check the virtual network adapter");
+        bail!("EasyTier stopped before connecting ({status})");
     }
     Ok(())
 }
@@ -284,7 +300,23 @@ async fn connect(
     {
         bail!("EasyTier session identity mismatch");
     }
-    let mut process = coordinator.launch(&offer, offer.initiator_ip)?;
+    let (process, transport) = connect_transport(&coordinator, &offer).await?;
+    transport.set_nodelay(true)?;
+    let addr = transport.local_addr()?;
+    let mut stream = Stream::from(transport, addr);
+    let pk = Client::secure_connection(&target.id, signed_peer.to_vec(), key, &mut stream).await?;
+    if !stream.is_secured() || pk.is_none() {
+        bail!("EasyTier peer authentication failed");
+    }
+    Ok((process, stream, pk))
+}
+
+#[cfg(target_os = "windows")]
+async fn connect_transport(
+    coordinator: &Coordinator,
+    offer: &Offer,
+) -> ResultType<(Child, TcpStream)> {
+    let mut process = coordinator.launch(offer, offer.initiator_ip, &[])?;
     let peer = SocketAddr::from((offer.target_ip, DESKTOP_PORT));
     let transport = timeout(JOIN_TIMEOUT, async {
         loop {
@@ -305,29 +337,129 @@ async fn connect(
     })
     .await
     .context("EasyTier did not establish a direct route in time")??;
-    transport.set_nodelay(true)?;
-    let addr = transport.local_addr()?;
-    let mut stream = Stream::from(transport, addr);
-    let pk = Client::secure_connection(&target.id, signed_peer.to_vec(), key, &mut stream).await?;
-    if !stream.is_secured() || pk.is_none() {
-        bail!("EasyTier peer authentication failed");
-    }
-    Ok((process, stream, pk))
+    Ok((process, transport))
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn connect_transport(
+    coordinator: &Coordinator,
+    offer: &Offer,
+) -> ResultType<(Child, TcpStream)> {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let rpc_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let local = listener.local_addr()?;
+    let rpc_addr = rpc_listener.local_addr()?.to_string();
+    let forward = format!("tcp://{local}/{}:{DESKTOP_PORT}", offer.target_ip);
+    drop((listener, rpc_listener));
+    let mut process = coordinator.launch(
+        offer,
+        offer.initiator_ip,
+        &[
+            "--no-tun",
+            "--port-forward",
+            &forward,
+            "--rpc-portal",
+            &rpc_addr,
+            #[cfg(target_os = "linux")]
+            "--tcp-whitelist",
+            #[cfg(target_os = "linux")]
+            "0",
+            #[cfg(target_os = "linux")]
+            "--udp-whitelist",
+            #[cfg(target_os = "linux")]
+            "0",
+        ],
+    )?;
+    #[cfg(target_os = "linux")]
+    let transport = timeout(JOIN_TIMEOUT, async {
+        let cli = coordinator.executable.with_file_name(CLI_EXECUTABLE);
+        if !cli.is_file() {
+            bail!("EasyTier fallback is unavailable: {CLI_EXECUTABLE} is missing");
+        }
+        let peer_ip = offer.target_ip.to_string();
+        loop {
+            check_process(&mut process)?;
+            if matches!(
+                timeout(
+                    Duration::from_secs(1),
+                    has_direct_route(&cli, &rpc_addr, &peer_ip)
+                )
+                .await,
+                Ok(true)
+            ) {
+                return wait_for_forwarded_handshake(local).await;
+            }
+            sleep(Duration::from_millis(400)).await;
+        }
+    })
+    .await
+    .context("EasyTier did not establish a direct route in time")??;
+    #[cfg(target_os = "macos")]
+    let transport = timeout(JOIN_TIMEOUT, async {
+        loop {
+            check_process(&mut process)?;
+            if let Ok(Ok(stream)) =
+                timeout(Duration::from_secs(3), wait_for_forwarded_handshake(local)).await
+            {
+                return Ok::<_, hbb_common::anyhow::Error>(stream);
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .context("EasyTier did not establish a direct route in time")??;
+    Ok((process, transport))
+}
+
+#[cfg(target_os = "linux")]
+async fn has_direct_route(cli: &std::path::Path, rpc_addr: &str, peer_ip: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Route {
+        ipv4: String,
+        path_len: i32,
+    }
+
+    // Avoid opening a forwarded stream while only the bootstrap peer is connected.
+    let Ok(output) = Command::new(cli)
+        .args(["-p", rpc_addr, "--output", "json", "route"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return false;
+    };
+    output.status.success()
+        && serde_json::from_slice::<Vec<Route>>(&output.stdout).is_ok_and(|routes| {
+            routes
+                .iter()
+                .any(|route| route.path_len == 1 && route.ipv4.split('/').next() == Some(peer_ip))
+        })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn wait_for_forwarded_handshake(local: SocketAddr) -> ResultType<TcpStream> {
+    let stream = TcpStream::connect(local).await?;
+    // The local listener accepts before the remote TCP connection is ready.
+    // Wait for the beginning of the host's handshake without consuming it.
+    if stream.peek(&mut [0u8; 1]).await? == 0 {
+        bail!("EasyTier closed the connection before the peer responded");
+    }
+    Ok(stream)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) async fn receive_invites(server: ServerPtr) {
+    use hbb_common::tokio::time::Instant;
+
     let Ok(coordinator) = Coordinator::new() else {
         return;
     };
     let mut seen = HashMap::new();
     loop {
         sleep(Duration::from_secs(3)).await;
-        // The VPN endpoint cannot be used to evaluate the host's real-address ACL.
-        if config::is_outgoing_only()
-            || Config::is_proxy()
-            || !Config::get_option("whitelist").trim().is_empty()
-            || config::option2bool("stop-service", &Config::get_option("stop-service"))
-        {
+        if !accepts_incoming() {
             continue;
         }
         let inbox: Inbox = match coordinator.request("poll", serde_json::Value::Null).await {
@@ -350,57 +482,133 @@ pub(crate) async fn receive_invites(server: ServerPtr) {
                 continue;
             }
             seen.insert(offer.offer_id.clone(), Instant::now());
-            let mut process = match coordinator.launch(&offer, offer.target_ip) {
-                Ok(process) => process,
-                Err(err) => {
-                    hbb_common::throttled_log!(
-                        Duration::from_secs(60),
-                        warn,
-                        "EasyTier could not start for an incoming session: {err}"
-                    );
-                    continue;
-                }
-            };
+            let coordinator = coordinator.clone();
             let server = server.clone();
             tokio::spawn(async move {
-                match timeout(JOIN_TIMEOUT, accept(&offer, &mut process)).await {
-                    Ok(Ok((stream, remote))) => {
-                        let result = server::create_tcp_connection(
-                            server,
-                            Stream::from(stream, SocketAddr::from((offer.target_ip, DESKTOP_PORT))),
-                            remote,
-                            true,
-                            Default::default(),
-                        )
-                        .await;
-                        if let Err(err) = result {
-                            log::trace!("EasyTier incoming connection ended: {err}");
-                        }
-                    }
-                    Ok(Err(err)) => log::trace!("EasyTier incoming connection failed: {err}"),
-                    Err(_) => log::trace!("EasyTier incoming connection timed out"),
+                if let Err(err) = receive_offer(&coordinator, &offer, server).await {
+                    log::trace!("EasyTier incoming connection ended: {err:#}");
                 }
             });
         }
     }
 }
 
-async fn accept(offer: &Offer, process: &mut Child) -> ResultType<(TcpStream, SocketAddr)> {
-    let listener = loop {
-        check_process(process)?;
-        match TcpListener::bind((offer.target_ip, DESKTOP_PORT)).await {
-            Ok(listener) => break listener,
-            Err(err) if err.kind() == std::io::ErrorKind::AddrNotAvailable => {
-                sleep(Duration::from_millis(300)).await;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn accepts_incoming() -> bool {
+    // The overlay peer address cannot be used to evaluate a real-address ACL.
+    !config::is_outgoing_only()
+        && !Config::is_proxy()
+        && Config::get_option("whitelist").trim().is_empty()
+        && !config::option2bool("stop-service", &Config::get_option("stop-service"))
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+async fn receive_offer(
+    coordinator: &Coordinator,
+    offer: &Offer,
+    server: ServerPtr,
+) -> ResultType<()> {
+    let (_transport, stream, remote) = timeout(JOIN_TIMEOUT, async {
+        let mut incoming = IncomingTransport::start(coordinator, offer)
+            .await
+            .map_err(|err| {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(60),
+                    warn,
+                    "EasyTier could not start for an incoming session: {err}"
+                );
+                err
+            })?;
+        let (stream, remote) = incoming.accept(offer).await?;
+        Ok::<_, hbb_common::anyhow::Error>((incoming, stream, remote))
+    })
+    .await
+    .context("EasyTier incoming connection timed out")??;
+    if !accepts_incoming() {
+        bail!("EasyTier incoming connection is disabled");
+    }
+    stream.set_nodelay(true)?;
+    server::create_tcp_connection(
+        server,
+        Stream::from(stream, SocketAddr::from((offer.target_ip, DESKTOP_PORT))),
+        remote,
+        true,
+        Default::default(),
+    )
+    .await
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+struct IncomingTransport {
+    // Stop forwarding before releasing the listener's address.
+    process: Child,
+    listener: TcpListener,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+impl IncomingTransport {
+    #[cfg(target_os = "windows")]
+    async fn start(coordinator: &Coordinator, offer: &Offer) -> ResultType<Self> {
+        let mut process = coordinator.launch(offer, offer.target_ip, &[])?;
+        let listener = loop {
+            check_process(&mut process)?;
+            match TcpListener::bind((offer.target_ip, DESKTOP_PORT)).await {
+                Ok(listener) => break listener,
+                Err(err) if err.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                    sleep(Duration::from_millis(300)).await;
+                }
+                Err(err) => return Err(err.into()),
             }
-            Err(err) => return Err(err.into()),
-        }
-    };
-    loop {
-        let (stream, remote) = listener.accept().await?;
-        if remote.ip() == std::net::IpAddr::V4(offer.initiator_ip) {
-            stream.set_nodelay(true)?;
-            return Ok((stream, remote));
+        };
+        Ok(Self { process, listener })
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn start(coordinator: &Coordinator, offer: &Offer) -> ResultType<Self> {
+        let [_, _, subnet, host] = offer.target_ip.octets();
+        // A distinct loopback address lets each offer keep the same overlay TCP port.
+        let local_ip = Ipv4Addr::new(127, 231, subnet, host);
+        let listener = TcpListener::bind((local_ip, DESKTOP_PORT)).await?;
+        let route = format!("{local_ip}/32->{}/32", offer.target_ip);
+        let process = coordinator.launch(
+            offer,
+            offer.target_ip,
+            &[
+                "--no-tun",
+                "--proxy-networks",
+                &route,
+                "--tcp-whitelist",
+                &DESKTOP_PORT.to_string(),
+                "--udp-whitelist",
+                "0",
+                "--rpc-portal",
+                "127.0.0.1:0",
+            ],
+        )?;
+        Ok(Self { process, listener })
+    }
+
+    async fn accept(&mut self, offer: &Offer) -> ResultType<(TcpStream, SocketAddr)> {
+        loop {
+            let (stream, remote) = tokio::select! {
+                accepted = self.listener.accept() => accepted?,
+                status = self.process.wait() => {
+                    bail!("EasyTier stopped before connecting ({})", status?);
+                }
+            };
+            #[cfg(target_os = "windows")]
+            if remote.ip() == std::net::IpAddr::V4(offer.initiator_ip) {
+                return Ok((stream, remote));
+            }
+            #[cfg(target_os = "linux")]
+            if remote.ip().is_loopback() {
+                // EasyTier terminates the local TCP leg. Admission uses the peer in the
+                // authenticated offer and RustDesk still authenticates the desktop session.
+                return Ok((
+                    stream,
+                    SocketAddr::from((offer.initiator_ip, remote.port())),
+                ));
+            }
         }
     }
 }
@@ -417,28 +625,80 @@ pub(crate) fn local_nat_type() -> &'static str {
         let thread = std::thread::Builder::new()
             .name("easytier-stun".to_owned())
             .spawn(|| {
+                #[cfg(target_os = "windows")]
                 use std::os::windows::process::CommandExt as _;
-                let nat = std::env::current_exe()
-                    .ok()
-                    .and_then(|path| {
-                        std::process::Command::new(path.with_file_name("easytier-cli.exe"))
-                            .args(["--output", "json", "stun"])
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .stdin(Stdio::null())
-                            .stderr(Stdio::null())
-                            .output()
-                            .ok()
-                    })
-                    .filter(|output| output.status.success())
-                    .and_then(|output| udp_nat_from_stun(&output.stdout))
-                    .unwrap_or(0);
-                UDP_NAT.store(nat, Ordering::Relaxed);
+                let cli_probe = || {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|path| {
+                            let mut command =
+                                std::process::Command::new(path.with_file_name(CLI_EXECUTABLE));
+                            #[cfg(target_os = "windows")]
+                            command.creation_flags(CREATE_NO_WINDOW);
+                            command
+                                .args(["--output", "json", "stun"])
+                                .stdin(Stdio::null())
+                                .stderr(Stdio::null())
+                                .output()
+                                .ok()
+                        })
+                        .filter(|output| output.status.success())
+                        .and_then(|output| udp_nat_from_stun(&output.stdout))
+                };
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let nat = probe_symmetric_udp().or_else(cli_probe);
+                #[cfg(target_os = "windows")]
+                let nat = cli_probe();
+                UDP_NAT.store(nat.unwrap_or(0), Ordering::Relaxed);
             });
         if thread.is_err() {
             UDP_NAT.store(0, Ordering::Relaxed);
         }
     });
     nat_label(UDP_NAT.load(Ordering::Relaxed))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn probe_symmetric_udp() -> Option<i32> {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    use stunclient::StunClient;
+
+    // EasyTier's standalone command waits for both TCP and UDP. Reuse a
+    // single socket to check for destination-dependent UDP port mapping first.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let servers = [
+        "stun.miwifi.com:3478",
+        "stun.chat.bilibili.com:3478",
+        "stun.hitv.com:3478",
+    ];
+    let mut reference: Option<(SocketAddr, StunClient, SocketAddr)> = None;
+    for server in servers {
+        let Some(addr) = server
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4))
+        else {
+            continue;
+        };
+        let mut client = StunClient::new(addr);
+        client.set_timeout(Duration::from_secs(2));
+        let Ok(mapped) = client.query_external_address(&socket) else {
+            continue;
+        };
+        let Some((reference_addr, reference_client, reference_mapping)) = &reference else {
+            reference = Some((addr, client, mapped));
+            continue;
+        };
+        if addr.ip() != reference_addr.ip()
+            && mapped.ip() == reference_mapping.ip()
+            && mapped.port() != reference_mapping.port()
+            && reference_client.query_external_address(&socket).ok() == Some(*reference_mapping)
+            && client.query_external_address(&socket).ok() == Some(mapped)
+        {
+            return Some(6); // EasyTier's Symmetric classification.
+        }
+    }
+    None
 }
 
 fn udp_nat_from_stun(output: &[u8]) -> Option<i32> {
@@ -479,6 +739,31 @@ fn nat_label(udp_nat: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{nat_label, udp_nat_from_stun};
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[hbb_common::tokio::test]
+    async fn waits_for_the_forwarded_handshake() {
+        use hbb_common::tokio::{
+            self,
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let connection = tokio::spawn(super::wait_for_forwarded_handshake(local));
+        let (forwarded, _) = listener.accept().await.unwrap();
+        drop(forwarded);
+        assert!(connection.await.unwrap().is_err());
+
+        let connection = tokio::spawn(super::wait_for_forwarded_handshake(local));
+        let (mut forwarded, _) = listener.accept().await.unwrap();
+        forwarded.write_all(b"peer").await.unwrap();
+        let mut stream = connection.await.unwrap().unwrap();
+        let mut handshake = [0; 4];
+        stream.read_exact(&mut handshake).await.unwrap();
+        assert_eq!(&handshake, b"peer");
+    }
 
     #[test]
     fn displays_udp_nat_from_easytier() {

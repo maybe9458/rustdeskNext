@@ -662,6 +662,7 @@ def build_flutter_deb(version, features):
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('flutter build linux --release')
+    bundle_linux_easytier(flutter_build_dir)
     system2('mkdir -p tmpdeb/usr/bin/')
     system2('mkdir -p tmpdeb/usr/share/rustdesk')
     system2('mkdir -p tmpdeb/usr/share/rustdesk/files/systemd/')
@@ -766,6 +767,7 @@ def build_deb_from_folder(version, binary_folder):
     system2('rm tmpdeb/usr/bin/rustdesk || true')
     system2(
         f'cp -r ../{binary_folder}/* tmpdeb/usr/share/rustdesk/')
+    bundle_linux_easytier('tmpdeb/usr/share/rustdesk')
     system2(
         'cp ../res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/')
     system2(
@@ -826,6 +828,78 @@ def build_deb_from_folder(version, binary_folder):
     os.chdir("..")
 
 
+def bundle_linux_easytier(destination):
+    version = "2.7.1"
+    archives = {
+        "amd64": ("x86_64", "8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a"),
+        "arm64": ("aarch64", "7f4d78aefe7437d7f213089ac7184988665e9c4d1ff163b8ad08637c1c88bb0a"),
+        "armhf": ("armv7hf", "175e5c3cdc58fc5901aad2920f62217c32fe65341ff3201a6eced6474e9d2d59"),
+    }
+    architecture = os.environ.get("DEB_ARCH")
+    if not architecture:
+        machine = platform.machine().lower()
+        architecture = {
+            "x86_64": "amd64",
+            "aarch64": "arm64",
+            "arm64": "arm64",
+            "armv7l": "armhf",
+        }.get(machine, machine)
+    if architecture not in archives:
+        raise ValueError(f"EasyTier Linux archive is unavailable for {architecture}")
+
+    release_arch, expected_hash = archives[architecture]
+    archive_dir = f"easytier-linux-{release_arch}"
+    archive_name = f"{archive_dir}-v{version}.zip"
+    repo = "https://github.com/EasyTier/EasyTier"
+    with urllib.request.urlopen(f"{repo}/releases/download/v{version}/{archive_name}", timeout=60) as response:
+        archive_bytes = response.read()
+    if hashlib.sha256(archive_bytes).hexdigest() != expected_hash:
+        raise ValueError(f"Invalid EasyTier archive SHA-256: {archive_name}")
+
+    destination = Path(destination)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        for name in ("easytier-core", "easytier-cli"):
+            executable = destination / name
+            with archive.open(f"{archive_dir}/{name}") as source, executable.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            executable.chmod(0o755)
+
+    license_url = f"https://raw.githubusercontent.com/EasyTier/EasyTier/v{version}/LICENSE"
+    with urllib.request.urlopen(license_url, timeout=60) as response:
+        (destination / "EasyTier-LICENSE.txt").write_bytes(response.read())
+
+
+def bundle_macos_easytier(app_path, architecture):
+    version = "2.7.1"
+    archives = {
+        "x86_64": ("x86_64", "26693f4aa684b4420c04dccfe282120df670dcb1100ead4ad82fe09c1a93ce15"),
+        "arm64": ("aarch64", "3a1f660237de475cba4a9644b95e04469c4f78c617c9a68e9cd7f41d9706f94d"),
+    }
+    release_arch, expected_hash = archives[architecture]
+    archive_dir = f"easytier-macos-{release_arch}"
+    archive_name = f"{archive_dir}-v{version}.zip"
+    repo = "https://github.com/EasyTier/EasyTier"
+    with urllib.request.urlopen(f"{repo}/releases/download/v{version}/{archive_name}", timeout=60) as response:
+        archive_bytes = response.read()
+    if hashlib.sha256(archive_bytes).hexdigest() != expected_hash:
+        raise ValueError(f"Invalid EasyTier archive SHA-256: {archive_name}")
+
+    contents = Path(app_path) / "Contents"
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+        for name in ("easytier-core", "easytier-cli"):
+            executable = contents / "MacOS" / name
+            with archive.open(f"{archive_dir}/{name}") as source, executable.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            executable.chmod(0o755)
+            subprocess.run(["codesign", "--force", "--sign", "-", str(executable)], check=True)
+
+    license_url = f"https://raw.githubusercontent.com/EasyTier/EasyTier/v{version}/LICENSE"
+    resources = contents / "Resources"
+    resources.mkdir(exist_ok=True)
+    with urllib.request.urlopen(license_url, timeout=60) as response:
+        (resources / "EasyTier-LICENSE.txt").write_bytes(response.read())
+
+
 def build_flutter_dmg(version, features):
     if not skip_cargo:
         # set minimum osx build target, now is 10.14, which is the same as the flutter xcode project
@@ -844,7 +918,8 @@ def build_flutter_dmg(version, features):
     app_path = './build/macos/Build/Products/Release/RustDesk.app'
     service_path = f'{app_path}/Contents/MacOS/service'
     system2(f'cp -f ../target/release/service "{service_path}"')
-    # Copying the service changes the bundle after Xcode signs it.
+    bundle_macos_easytier(app_path, mac_arch)
+    # Adding executables changes the bundle after Xcode signs it.
     system2(f'codesign --force --sign - "{service_path}"')
     system2(f'codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "{app_path}"')
     system2(f'codesign --verify --deep --strict "{app_path}"')
@@ -862,6 +937,7 @@ def build_flutter_arch_manjaro(version, features):
     ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('flutter build linux --release')
+    bundle_linux_easytier(flutter_build_dir)
     system2(f'strip {flutter_build_dir}/lib/librustdesk.so')
     # PKGBUILD installs the library from third_party/libdrmtap/build-pkg.
     if 'drm' in features.split(','):
@@ -1106,6 +1182,7 @@ def main():
                 system2('mkdir -p tmpdeb/usr/share/rustdesk')
                 system2('mv tmpdeb/usr/bin/rustdesk tmpdeb/usr/share/rustdesk/')
                 system2('cp libsciter-gtk.so tmpdeb/usr/share/rustdesk/')
+                bundle_linux_easytier('tmpdeb/usr/share/rustdesk')
                 md5_file_folder("tmpdeb/")
                 system2('dpkg-deb -b tmpdeb rustdesk.deb; /bin/rm -rf tmpdeb/')
                 os.rename('rustdesk.deb', 'rustdesk-%s.deb' % version)

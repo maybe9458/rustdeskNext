@@ -203,7 +203,7 @@ impl<T: InvokeUiSession> Remote<T> {
             self.handler.clone(),
         )
         .await;
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         let (_easytier_process, result) =
             crate::easytier_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
 

@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       desktop-x64-only:
-        description: Only build macOS Intel and Windows x64
+        description: Limit builds to x64 desktop clients
+        type: boolean
+        default: true
+      include-linux-x64:
+        description: Include the Linux x64 .deb package in x64 desktop builds
         type: boolean
         default: true
 
@@ -20,3 +24,4 @@ jobs:
       upload-artifact: true
       upload-tag: "rustdesknext"
       desktop-x64-only: ${{ inputs.desktop-x64-only }}
+      include-linux-x64: ${{ inputs.include-linux-x64 }}

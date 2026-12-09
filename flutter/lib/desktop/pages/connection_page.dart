@@ -139,7 +139,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
           ],
         );
 
-    statusRow() => isWindows
+    statusRow() => (isWindows || isMacOS || isLinux)
         ? Row(
             children: [
               Expanded(
@@ -191,7 +191,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   }
 
   updateStatus() async {
-    if (isWindows && _natType.value == 'detecting') {
+    if ((isWindows || isMacOS || isLinux) && _natType.value == 'detecting') {
       _natType.value = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
     }
     if (bind.isOutgoingOnly()) return;
@@ -346,8 +346,8 @@ class _ConnectionPageState extends State<ConnectionPage>
             Expanded(child: PeerTabPage()),
           ],
         ).paddingOnly(left: 12.0)),
-        if (isWindows || !isOutgoingOnly) const Divider(height: 1),
-        if (isWindows || !isOutgoingOnly) OnlineStatusWidget()
+        if (isWindows || isMacOS || isLinux || !isOutgoingOnly) const Divider(height: 1),
+        if (isWindows || isMacOS || isLinux || !isOutgoingOnly) OnlineStatusWidget()
       ],
     );
   }

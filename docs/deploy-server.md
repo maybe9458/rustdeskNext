@@ -120,6 +120,10 @@ curl -fsS http://127.0.0.1:8081/healthz
 ss -lntup | grep -E ':(443|8081|11010|21115|21116|21118)\b'
 ```
 
-Windows Flutter 构建会下载并校验 EasyTier v2.7.1，把 `easytier-core.exe`、`easytier-cli.exe`、DLL 和驱动放进成品。在 Windows 上运行 `python build.py --flutter --portable`，可生成单文件便携版 `rustdesk-2.0.0-portable.exe`。备用连接需要创建虚拟网卡，验证时请在两台机器上以管理员身份运行便携版。被控端配置 IP 白名单时，仍使用原生连接来按真实来源 IP 校验。首页右下角通过独立 STUN 测试显示 UDP NAT 类型。
+Windows Flutter 构建会下载并校验 EasyTier v2.7.1，把 `easytier-core.exe`、`easytier-cli.exe`、DLL 和驱动放进成品。在 Windows 上运行 `python build.py --flutter --portable`，可生成单文件便携版 `rustdesk-2.0.1-portable.exe`。备用连接需要创建虚拟网卡，验证时请在两台机器上以管理员身份运行便携版。被控端配置 IP 白名单时，仍使用原生连接来按真实来源 IP 校验。首页右下角通过独立 STUN 测试显示 UDP NAT 类型。
+
+macOS Flutter 构建随 DMG 分发对应架构的 EasyTier v2.7.1。首页通过 STUN 显示 UDP NAT 类型。Mac 优先用 UDP 检查是否为 NAT4，其他类型继续由 EasyTier CLI 探测。Mac 主控端按设备 ID 发起远控时，原生直连失败后启动 EasyTier 无 TUN 模式，通过本机回环端口建立加密会话。EasyTier 备用连接的被控端可使用 Windows 或 Linux 客户端。
+
+Ubuntu 等 Linux 版本的发行包随附 EasyTier v2.7.1。Linux 可作为主控端或被控端，使用无 TUN 模式，以普通用户身份运行。只有启用远控服务的被控端才接收邀请。每次回退都使用独立的临时网络，Linux 被控端只把桌面会话端口转发到该会话的本机回环地址。Flutter 版首页右下角显示本机 UDP NAT 类型。Linux 被控端配置了 IP 白名单时，使用原生连接按真实来源 IP 校验。
 
 用两台新版 Windows 客户端验证设备 ID 原生直连、原生失败后 EasyTier 接通、关闭远控会话后 EasyTier 退出。新版验证通过并替换旧客户端后，再停用原有 `rustdesk-code.service`。迁移 hbbs 时应一并保留现有的 `id_ed25519` 和 `id_ed25519.pub`。
