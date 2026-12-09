@@ -430,11 +430,7 @@ pub(crate) fn local_nat_type() -> &'static str {
                             .ok()
                     })
                     .filter(|output| output.status.success())
-                    .and_then(|output| {
-                        serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
-                    })
-                    .and_then(|json| json["udp_nat_type"].as_i64())
-                    .and_then(|nat| i32::try_from(nat).ok())
+                    .and_then(|output| udp_nat_from_stun(&output.stdout))
                     .unwrap_or(0);
                 UDP_NAT.store(nat, Ordering::Relaxed);
             });
@@ -443,6 +439,27 @@ pub(crate) fn local_nat_type() -> &'static str {
         }
     });
     nat_label(UDP_NAT.load(Ordering::Relaxed))
+}
+
+fn udp_nat_from_stun(output: &[u8]) -> Option<i32> {
+    let report: serde_json::Value = serde_json::from_slice(output).ok()?;
+    let nat = report.get("udp_nat_type")?;
+    if let Some(name) = nat.as_str() {
+        return match name {
+            "Unknown" => Some(0),
+            "OpenInternet" => Some(1),
+            "NoPAT" => Some(2),
+            "FullCone" => Some(3),
+            "Restricted" => Some(4),
+            "PortRestricted" => Some(5),
+            "Symmetric" => Some(6),
+            "SymUdpFirewall" => Some(7),
+            "SymmetricEasyInc" => Some(8),
+            "SymmetricEasyDec" => Some(9),
+            _ => None,
+        };
+    }
+    i32::try_from(nat.as_i64()?).ok().filter(|code| *code >= 0)
 }
 
 fn nat_label(udp_nat: i32) -> &'static str {
@@ -461,13 +478,31 @@ fn nat_label(udp_nat: i32) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::nat_label;
+    use super::{nat_label, udp_nat_from_stun};
 
     #[test]
     fn displays_udp_nat_from_easytier() {
-        assert_eq!(nat_label(5), "NAT3");
-        assert_eq!(nat_label(6), "NAT4");
-        assert_eq!(nat_label(8), "NAT4");
+        let cases: &[(&[u8], &str)] = &[
+            (
+                br#"{"udp_nat_type":"PortRestricted","tcp_nat_type":"NoPAT"}"#,
+                "NAT3",
+            ),
+            (br#"{"udp_nat_type":"Symmetric"}"#, "NAT4"),
+            (br#"{"udp_nat_type":"SymmetricEasyInc"}"#, "NAT4"),
+            (br#"{"udp_nat_type":5}"#, "NAT3"),
+        ];
+        for (report, label) in cases {
+            assert_eq!(nat_label(udp_nat_from_stun(report).unwrap_or(0)), *label);
+        }
+    }
+
+    #[test]
+    fn missing_or_unrecognized_udp_nat_is_unknown() {
+        assert_eq!(udp_nat_from_stun(br#"{"udp_nat_type":"Unknown"}"#), Some(0));
+        assert_eq!(udp_nat_from_stun(br#"{"tcp_nat_type":"NoPAT"}"#), None);
+        assert_eq!(udp_nat_from_stun(br#"{"udp_nat_type":"Unexpected"}"#), None);
+        assert_eq!(udp_nat_from_stun(br#"{"udp_nat_type":-1}"#), None);
+        assert_eq!(udp_nat_from_stun(b"invalid JSON"), None);
         assert_eq!(nat_label(0), "unknown");
     }
 }
