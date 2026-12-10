@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
@@ -188,6 +189,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                     height: themeConf.iconSize,
                   ).paddingOnly(right: 5),
                 ),
+                _TabQualityMetrics(peerId: key),
                 label,
                 unreadMessageCountBuilder(UnreadChatCountState.find(key))
                     .marginOnly(left: 4),
@@ -624,5 +626,48 @@ class _RelativeMouseModeHint extends StatelessWidget {
         ),
       );
     });
+  }
+}
+
+class _TabQualityMetrics extends StatelessWidget {
+  final String peerId;
+
+  const _TabQualityMetrics({Key? key, required this.peerId}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Get.isRegistered<FFI>(tag: peerId)) {
+      return const SizedBox.shrink();
+    }
+    final qualityMonitorModel = Get.find<FFI>(tag: peerId).qualityMonitorModel;
+    return AnimatedBuilder(
+      animation: qualityMonitorModel,
+      builder: (context, _) {
+        final data = qualityMonitorModel.data;
+        final delay = data.delay;
+        final fps = data.fps;
+        final parts = <String>[];
+        if (delay != null && delay.isNotEmpty) {
+          parts.add('${delay}ms');
+        }
+        if (fps != null && fps.isNotEmpty) {
+          parts.add('${fps.replaceAll(' ', '/')}fps');
+        }
+        if (parts.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: Text(
+            parts.join(' '),
+            style: TextStyle(
+              fontSize: 11,
+              color: MyTheme.tabbar(context).unSelectedTextColor,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
+            ),
+          ),
+        );
+      },
+    );
   }
 }

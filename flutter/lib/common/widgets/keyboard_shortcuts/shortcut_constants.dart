@@ -70,7 +70,6 @@ const kShortcutActionToggleReverseMouseWheel = 'toggle_reverse_mouse_wheel';
 const kShortcutActionToggleSwapLeftRightMouse = 'toggle_swap_left_right_mouse';
 const kShortcutActionToggleLockAfterSessionEnd = 'toggle_lock_after_session_end';
 const kShortcutActionToggleTrueColor = 'toggle_true_color';
-const kShortcutActionToggleSwapCtrlCmd = 'toggle_swap_ctrl_cmd';
 const kShortcutActionToggleEnableFileCopyPaste = 'toggle_enable_file_copy_paste';
 const kShortcutActionViewModeCustom = 'view_mode_custom';
 const kShortcutActionImageQualityBest = 'image_quality_best';

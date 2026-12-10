@@ -2477,8 +2477,6 @@ struct ConnToken {
     session_id: u64,
 }
 
-const OPTION_ALLOW_SWAP_KEY_MANUAL: &str = "allow-swap-key-manual";
-
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 fn default_allow_swap_key_for_platforms(local_is_macos: bool, peer_platform: &str) -> bool {
     if local_is_macos {
@@ -2501,13 +2499,6 @@ fn default_allow_swap_key_for_platform(peer_platform: &str) -> bool {
         let _ = peer_platform;
         false
     }
-}
-
-fn effective_allow_swap_key(config: &PeerConfig, peer_platform: &str) -> bool {
-    if config.options.contains_key(OPTION_ALLOW_SWAP_KEY_MANUAL) || config.allow_swap_key.v {
-        return config.allow_swap_key.v;
-    }
-    default_allow_swap_key_for_platform(peer_platform)
 }
 
 /// Login config handler for [`Client`].
@@ -2960,10 +2951,7 @@ impl LoginConfigHandler {
         } else if name == "show-quality-monitor" {
             config.show_quality_monitor.v = !config.show_quality_monitor.v;
         } else if name == "allow_swap_key" {
-            config.allow_swap_key.v = !effective_allow_swap_key(&config, self.peer_platform());
-            config
-                .options
-                .insert(OPTION_ALLOW_SWAP_KEY_MANUAL.to_owned(), "Y".to_owned());
+            return None;
         } else if name == "view-only" {
             config.view_only.v = !config.view_only.v;
             let f = |b: bool| {
@@ -3197,7 +3185,7 @@ impl LoginConfigHandler {
     }
 
     fn allow_swap_key_enabled(&self) -> bool {
-        effective_allow_swap_key(&self.config, self.peer_platform())
+        default_allow_swap_key_for_platform(self.peer_platform())
     }
 
     pub fn is_privacy_mode_supported(&self) -> bool {
@@ -5654,15 +5642,11 @@ mod kx_tests {
 
 #[cfg(test)]
 mod allow_swap_key_tests {
-    use super::{
-        default_allow_swap_key_for_platforms, effective_allow_swap_key,
-        OPTION_ALLOW_SWAP_KEY_MANUAL,
-    };
+    use super::default_allow_swap_key_for_platforms;
     use crate::common::{PLATFORM_ANDROID, PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS};
-    use hbb_common::config::PeerConfig;
 
     #[test]
-    fn defaults_to_swapping_only_across_macos_and_windows_or_linux() {
+    fn swaps_only_across_macos_and_windows_or_linux() {
         assert!(default_allow_swap_key_for_platforms(true, PLATFORM_WINDOWS));
         assert!(default_allow_swap_key_for_platforms(true, PLATFORM_LINUX));
         assert!(!default_allow_swap_key_for_platforms(true, PLATFORM_MACOS));
@@ -5682,26 +5666,5 @@ mod allow_swap_key_tests {
             false,
             PLATFORM_ANDROID
         ));
-    }
-
-    #[test]
-    fn manual_override_takes_precedence_over_cross_platform_default() {
-        #[cfg(target_os = "macos")]
-        let cross_peer = PLATFORM_WINDOWS;
-        #[cfg(not(target_os = "macos"))]
-        let cross_peer = PLATFORM_MACOS;
-
-        let mut config = PeerConfig::default();
-        config.allow_swap_key.v = false;
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        assert!(effective_allow_swap_key(&config, cross_peer));
-
-        config
-            .options
-            .insert(OPTION_ALLOW_SWAP_KEY_MANUAL.to_owned(), "Y".to_owned());
-        assert!(!effective_allow_swap_key(&config, cross_peer));
-
-        config.allow_swap_key.v = true;
-        assert!(effective_allow_swap_key(&config, cross_peer));
     }
 }
