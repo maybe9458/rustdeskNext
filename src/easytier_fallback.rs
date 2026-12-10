@@ -31,7 +31,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const JOIN_TIMEOUT: Duration = Duration::from_secs(28);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 const DESKTOP_PORT: u16 = 41238;
 const HOST: &str = "www.lyy9458.tech";
 #[cfg(target_os = "windows")]
