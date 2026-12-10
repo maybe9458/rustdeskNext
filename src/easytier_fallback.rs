@@ -370,7 +370,6 @@ async fn connect_transport(
             "0",
         ],
     )?;
-    #[cfg(target_os = "linux")]
     let transport = timeout(JOIN_TIMEOUT, async {
         let cli = coordinator.executable.with_file_name(CLI_EXECUTABLE);
         if !cli.is_file() {
@@ -394,24 +393,10 @@ async fn connect_transport(
     })
     .await
     .context("EasyTier did not establish a direct route in time")??;
-    #[cfg(target_os = "macos")]
-    let transport = timeout(JOIN_TIMEOUT, async {
-        loop {
-            check_process(&mut process)?;
-            if let Ok(Ok(stream)) =
-                timeout(Duration::from_secs(3), wait_for_forwarded_handshake(local)).await
-            {
-                return Ok::<_, hbb_common::anyhow::Error>(stream);
-            }
-            sleep(Duration::from_millis(300)).await;
-        }
-    })
-    .await
-    .context("EasyTier did not establish a direct route in time")??;
     Ok((process, transport))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn has_direct_route(cli: &std::path::Path, rpc_addr: &str, peer_ip: &str) -> bool {
     #[derive(Deserialize)]
     struct Route {

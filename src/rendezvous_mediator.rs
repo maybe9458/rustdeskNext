@@ -783,6 +783,33 @@ impl RendezvousMediator {
         // we saw invalid local_addr while using proxy, local_addr.ip() == "::1"
         let local_addr: SocketAddr =
             format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?;
+        if let Some(lan_ip) = resolve_lan_ipv4_fallback(local_addr.ip()) {
+            let bind_addr = SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0));
+            let listener = hbb_common::tcp::new_listener(bind_addr, true).await?;
+            let listen_addr = listener.local_addr()?;
+            let advertised = SocketAddr::from((lan_ip, listen_addr.port()));
+            log::info!(
+                "Intranet local_addr {} is virtual/TUN, advertising {} (listening on {})",
+                local_addr,
+                advertised,
+                listen_addr
+            );
+            let mut msg_out = Message::new();
+            msg_out.set_local_addr(LocalAddr {
+                id: Config::get_id(),
+                socket_addr: AddrMangle::encode(peer_addr).into(),
+                local_addr: AddrMangle::encode(advertised).into(),
+                relay_server,
+                version: crate::VERSION.to_owned(),
+                socket_addr_v6,
+                ..Default::default()
+            });
+            let bytes = msg_out.write_to_bytes()?;
+            socket.send_raw(bytes).await?;
+            drop(socket);
+            accept_lan_listener(server, listener, peer_addr, meta, slot).await;
+            return Ok(());
+        }
         let mut msg_out = Message::new();
         msg_out.set_local_addr(LocalAddr {
             id: Config::get_id(),
@@ -1717,6 +1744,208 @@ impl Drop for CheckIfResendPk {
     }
 }
 
+async fn accept_lan_listener(
+    server: ServerPtr,
+    listener: hbb_common::tokio::net::TcpListener,
+    peer_addr: SocketAddr,
+    meta: ConnectionMeta,
+    slot: PunchSlot,
+) {
+    let accept_res = async {
+        if let Ok((stream, addr)) = hbb_common::timeout(CONNECT_TIMEOUT, listener.accept()).await? {
+            drop(slot);
+            stream.set_nodelay(true).ok();
+            let stream_addr = stream.local_addr()?;
+            crate::server::create_tcp_connection(
+                server,
+                Stream::from(stream, stream_addr),
+                addr,
+                true,
+                meta,
+            )
+            .await?;
+        }
+        Ok::<(), hbb_common::anyhow::Error>(())
+    }
+    .await;
+    if let Err(err) = accept_res {
+        log::warn!(
+            "Failed to accept LAN connection from {}: {}",
+            peer_addr,
+            err
+        );
+    }
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+struct LanInterfaceCandidate {
+    name: String,
+    description: String,
+    ipv4: Vec<std::net::Ipv4Addr>,
+    is_up: bool,
+    is_loopback: bool,
+    is_tun_or_p2p: bool,
+    is_lan_type: bool,
+    has_gateway: bool,
+    has_mac: bool,
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn is_non_lan_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        // RFC 2544 (198.18.0.0/15): commonly used by TUN transparent proxies (Fake-IP).
+        || (a == 198 && (b == 18 || b == 19))
+        // RFC 6598 (100.64.0.0/10): CGNAT / overlay VPN TUN ranges (e.g. Tailscale).
+        || (a == 100 && (b & 0xc0) == 64)
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn is_tun_interface_name(name: &str, description: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let desc = description.to_ascii_lowercase();
+    lower.starts_with("utun")
+        || lower.starts_with("tun")
+        || lower.starts_with("wg")
+        || lower.starts_with("tailscale")
+        || lower.starts_with("wintun")
+        || lower.starts_with("clash")
+        || lower.starts_with("mihomo")
+        || lower.starts_with("sing-box")
+        || lower.starts_with("singbox")
+        || desc.contains("wintun")
+        || desc.contains("wireguard")
+        || desc.contains("tailscale")
+        || desc.contains("clash")
+        || desc.contains("mihomo")
+        || desc.contains("sing-box")
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn is_virtual_bridge_name(name: &str, description: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let desc = description.to_ascii_lowercase();
+    lower.starts_with("docker")
+        || lower.starts_with("br-")
+        || lower.starts_with("virbr")
+        || lower.starts_with("veth")
+        || lower.starts_with("vmnet")
+        || lower.starts_with("vboxnet")
+        || lower.starts_with("bridge")
+        || lower.starts_with("awdl")
+        || lower.starts_with("llw")
+        || lower.starts_with("anpi")
+        || lower.contains("vethernet")
+        || desc.contains("hyper-v")
+        || desc.contains("vmware")
+        || desc.contains("virtualbox")
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn resolve_lan_ipv4_from_candidates(
+    local_ip: std::net::IpAddr,
+    candidates: &[LanInterfaceCandidate],
+) -> Option<std::net::Ipv4Addr> {
+    let needs_fallback = match local_ip {
+        std::net::IpAddr::V4(v4) => {
+            is_non_lan_ipv4(v4)
+                || candidates.iter().any(|iface| {
+                    iface.ipv4.contains(&v4)
+                        && (iface.is_loopback
+                            || iface.is_tun_or_p2p
+                            || is_tun_interface_name(&iface.name, &iface.description))
+                })
+        }
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+    };
+    if !needs_fallback {
+        return None;
+    }
+
+    candidates
+        .iter()
+        .filter(|iface| {
+            iface.is_up
+                && !iface.is_loopback
+                && !iface.is_tun_or_p2p
+                && !is_tun_interface_name(&iface.name, &iface.description)
+        })
+        .flat_map(|iface| {
+            let not_bridge = !is_virtual_bridge_name(&iface.name, &iface.description);
+            iface
+                .ipv4
+                .iter()
+                .copied()
+                .filter(|ip| !is_non_lan_ipv4(*ip))
+                .map(move |ip| {
+                    let score = (
+                        iface.has_gateway,
+                        not_bridge,
+                        iface.is_lan_type,
+                        ip.is_private(),
+                        iface.has_mac,
+                    );
+                    (score, ip)
+                })
+        })
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, ip)| ip)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn lan_interface_candidates() -> Vec<LanInterfaceCandidate> {
+    use default_net::interface::InterfaceType;
+
+    default_net::get_interfaces()
+        .into_iter()
+        .map(|iface| {
+            let is_up = iface.is_up();
+            let is_loopback = iface.is_loopback() || iface.if_type == InterfaceType::Loopback;
+            let is_tun_or_p2p = iface.is_tun()
+                || iface.is_point_to_point()
+                || matches!(iface.if_type, InterfaceType::Tunnel | InterfaceType::Ppp);
+            let is_lan_type = matches!(
+                iface.if_type,
+                InterfaceType::Ethernet
+                    | InterfaceType::GigabitEthernet
+                    | InterfaceType::FastEthernetT
+                    | InterfaceType::FastEthernetFx
+                    | InterfaceType::Wireless80211
+            );
+            let has_gateway = iface.gateway.is_some();
+            let has_mac = iface.mac_addr.is_some();
+            LanInterfaceCandidate {
+                name: iface.name,
+                description: iface.description.unwrap_or_default(),
+                ipv4: iface.ipv4.into_iter().map(|net| net.addr).collect(),
+                is_up,
+                is_loopback,
+                is_tun_or_p2p,
+                is_lan_type,
+                has_gateway,
+                has_mac,
+            }
+        })
+        .collect()
+}
+
+fn resolve_lan_ipv4_fallback(local_ip: std::net::IpAddr) -> Option<std::net::Ipv4Addr> {
+    #[cfg(not(target_os = "ios"))]
+    {
+        let candidates = lan_interface_candidates();
+        resolve_lan_ipv4_from_candidates(local_ip, &candidates)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = local_ip;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1900,5 +2129,110 @@ mod tests {
             "refreshed-relay.example",
             past_again
         ));
+    }
+
+    #[test]
+    fn lan_fallback_replaces_tun_address_with_physical_lan_ipv4() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let candidates = vec![
+            super::LanInterfaceCandidate {
+                name: "lo0".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::LOCALHOST],
+                is_up: true,
+                is_loopback: true,
+                is_tun_or_p2p: false,
+                is_lan_type: false,
+                has_gateway: false,
+                has_mac: false,
+            },
+            super::LanInterfaceCandidate {
+                name: "utun4".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::new(198, 18, 0, 1)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: true,
+                is_lan_type: false,
+                has_gateway: false,
+                has_mac: false,
+            },
+            super::LanInterfaceCandidate {
+                name: "bridge100".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::new(192, 168, 64, 1)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: false,
+                is_lan_type: true,
+                has_gateway: false,
+                has_mac: true,
+            },
+            super::LanInterfaceCandidate {
+                name: "en0".to_owned(),
+                description: String::new(),
+                ipv4: vec![Ipv4Addr::new(172, 16, 1, 21)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: false,
+                is_lan_type: true,
+                has_gateway: true,
+                has_mac: true,
+            },
+        ];
+
+        assert_eq!(
+            super::resolve_lan_ipv4_from_candidates(
+                IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)),
+                &candidates
+            ),
+            Some(Ipv4Addr::new(172, 16, 1, 21))
+        );
+        assert_eq!(
+            super::resolve_lan_ipv4_from_candidates(
+                IpAddr::V4(Ipv4Addr::new(172, 16, 1, 21)),
+                &candidates
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn lan_fallback_handles_private_range_tun_like_singbox() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let candidates = vec![
+            super::LanInterfaceCandidate {
+                name: "singbox_tun".to_owned(),
+                description: "Wintun Userspace Tunnel".to_owned(),
+                ipv4: vec![Ipv4Addr::new(172, 19, 0, 1)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: true,
+                is_lan_type: false,
+                has_gateway: false,
+                has_mac: false,
+            },
+            super::LanInterfaceCandidate {
+                name: "Ethernet".to_owned(),
+                description: "Realtek PCIe GbE".to_owned(),
+                ipv4: vec![Ipv4Addr::new(172, 16, 1, 11)],
+                is_up: true,
+                is_loopback: false,
+                is_tun_or_p2p: false,
+                is_lan_type: true,
+                has_gateway: true,
+                has_mac: true,
+            },
+        ];
+
+        assert_eq!(
+            super::resolve_lan_ipv4_from_candidates(
+                IpAddr::V4(Ipv4Addr::new(172, 19, 0, 1)),
+                &candidates
+            ),
+            Some(Ipv4Addr::new(172, 16, 1, 11))
+        );
     }
 }
