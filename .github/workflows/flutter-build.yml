@@ -15,6 +15,9 @@ on:
       include-linux-x64:
         type: boolean
         default: false
+      include-macos-arm64:
+        type: boolean
+        default: false
       publish-update-metadata:
         type: boolean
         default: false
@@ -139,6 +142,7 @@ jobs:
     uses: ./.github/workflows/bridge.yml
     with:
       desktop-x64-only: ${{ inputs.desktop-x64-only }}
+      include-macos-arm64: ${{ inputs.include-macos-arm64 }}
 
   build-RustDeskTempTopMostWindow:
     needs: [validate-update-metadata-keys]
@@ -911,7 +915,7 @@ jobs:
         job: >-
           ${{ fromJSON(format('[{0}{1}]',
           '{"target":"x86_64-apple-darwin","os":"macos-26-intel","extra-build-args":"","extra-cargo-features":"","arch":"x86_64","vcpkg-triplet":"x64-osx"}',
-          !inputs.desktop-x64-only && ',{"target":"aarch64-apple-darwin","os":"macos-26","extra-build-args":"--screencapturekit","extra-cargo-features":",screencapturekit","arch":"aarch64","vcpkg-triplet":"arm64-osx"}' || '')) }}
+          (!inputs.desktop-x64-only || inputs.include-macos-arm64) && ',{"target":"aarch64-apple-darwin","os":"macos-26","extra-build-args":"--screencapturekit","extra-cargo-features":",screencapturekit","arch":"aarch64","vcpkg-triplet":"arm64-osx"}' || '')) }}
     steps:
       - name: Export GitHub Actions cache environment variables
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6

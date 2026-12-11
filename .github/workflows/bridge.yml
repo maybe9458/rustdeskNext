@@ -8,6 +8,9 @@ on:
       desktop-x64-only:
         type: boolean
         default: false
+      include-macos-arm64:
+        type: boolean
+        default: false
 
 env:
   CARGO_EXPAND_VERSION: "1.0.95"
@@ -23,7 +26,7 @@ jobs:
         job: >-
           ${{ fromJSON(format('[{0}{1}]',
           '{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","extra-build-args":"","flutter-version":"3.22.3","artifact-name":"bridge-artifact"}',
-          !inputs.desktop-x64-only && ',{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","extra-build-args":"","flutter-version":"3.44.8","artifact-name":"bridge-artifact-flutter-3.44"}' || '')) }}
+          (!inputs.desktop-x64-only || inputs.include-macos-arm64) && ',{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04","extra-build-args":"","flutter-version":"3.44.8","artifact-name":"bridge-artifact-flutter-3.44"}' || '')) }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

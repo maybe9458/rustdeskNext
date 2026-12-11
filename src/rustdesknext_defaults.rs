@@ -1,5 +1,7 @@
-use base::config::keys::{OPTION_ENABLE_CHECK_UPDATE, OPTION_ENABLE_UDP_PUNCH};
-use hbb_common::config::{Config, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS};
+use base::config::keys::{
+    OPTION_ENABLE_CHECK_UPDATE, OPTION_ENABLE_UDP_PUNCH, OPTION_HIDE_NETWORK_SETTINGS,
+};
+use hbb_common::config::{BUILTIN_SETTINGS, Config, DEFAULT_LOCAL_SETTINGS, DEFAULT_SETTINGS};
 
 const RENDEZVOUS_SERVER: &str = "www.lyy9458.tech";
 const SERVER_KEY: &str = "s2yrLUjoE+JW+VTAZT3UoBmq4TwSrHSo0kpvUX2nw1U=";
@@ -11,6 +13,11 @@ const SERVER_KEY: &str = "s2yrLUjoE+JW+VTAZT3UoBmq4TwSrHSo0kpvUX2nw1U=";
 /// Change the constants above and rebuild to ship a different deployment, or
 /// override the matching options in the client settings.
 pub(crate) fn apply() {
+    if let Ok(mut builtin) = BUILTIN_SETTINGS.write() {
+        builtin
+            .entry(OPTION_HIDE_NETWORK_SETTINGS.to_owned())
+            .or_insert_with(|| "Y".to_owned());
+    }
     if let Ok(mut defaults) = DEFAULT_LOCAL_SETTINGS.write() {
         defaults
             .entry(OPTION_ENABLE_CHECK_UPDATE.to_owned())

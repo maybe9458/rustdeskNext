@@ -839,5 +839,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Local UDP NAT type", "本机 UDP NAT 类型"),
         ("Detecting...", "检测中…"),
         ("Unknown NAT type", "未知"),
+        ("Connection failed", "连接失败"),
     ].iter().cloned().collect();
 }

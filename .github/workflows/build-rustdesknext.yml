@@ -11,6 +11,10 @@ on:
         description: Include the Linux x64 .deb package in x64 desktop builds
         type: boolean
         default: true
+      include-macos-arm64:
+        description: Include the macOS Apple Silicon (arm64) .dmg package in x64 desktop builds
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -25,3 +29,4 @@ jobs:
       upload-tag: "rustdesknext"
       desktop-x64-only: ${{ inputs.desktop-x64-only }}
       include-linux-x64: ${{ inputs.include-linux-x64 }}
+      include-macos-arm64: ${{ inputs.include-macos-arm64 }}

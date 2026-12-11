@@ -1,12 +1,11 @@
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::server::{self, ServerPtr};
 use crate::{client::Client, decode_id_pk, encode64, get_rs_pk, kcp_stream::KcpStream};
-#[cfg(target_os = "windows")]
-use hbb_common::tokio::net::TcpSocket;
 use hbb_common::{
     anyhow::{anyhow, Context},
     bail,
     config::{self, Config},
+    log,
     sodiumoxide::crypto::sign,
     tokio::{
         net::TcpStream,
@@ -16,10 +15,7 @@ use hbb_common::{
     ResultType, Stream,
 };
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-use hbb_common::{
-    log,
-    tokio::{self, net::TcpListener},
-};
+use hbb_common::tokio::{self, net::TcpListener};
 use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::collections::HashMap;
@@ -31,7 +27,10 @@ use std::{
 };
 use uuid::Uuid;
 
-const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECT_ATTEMPTS: usize = 2;
 const DESKTOP_PORT: u16 = 41238;
 const HOST: &str = "www.lyy9458.tech";
 #[cfg(target_os = "windows")]
@@ -71,6 +70,17 @@ impl std::fmt::Display for NativeDirectUnavailable {
 }
 
 impl std::error::Error for NativeDirectUnavailable {}
+
+#[derive(Debug)]
+struct FatalConnectError(String);
+
+impl std::fmt::Display for FatalConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FatalConnectError {}
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 struct Device {
@@ -169,7 +179,10 @@ impl Coordinator {
             .send()
             .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND && action == "connect" {
-            bail!("EasyTier fallback is unavailable: target has not registered");
+            return Err(FatalConnectError(
+                "EasyTier fallback is unavailable: target has not registered".to_owned(),
+            )
+            .into());
         }
         Ok(response.error_for_status()?.json().await?)
     }
@@ -195,8 +208,6 @@ impl Coordinator {
                 command.env_remove(key);
             }
         }
-        #[cfg(target_os = "windows")]
-        command.args(["--rpc-portal", "127.0.0.1:0"]);
         command
             .args([
                 "--instance-name",
@@ -281,7 +292,10 @@ pub(crate) async fn after_native_attempt(
                 (0, native.rendezvous_server.clone()),
             )),
         ),
-        Err(e) => (None, Err(e.context("EasyTier P2P connection failed"))),
+        Err(e) => {
+            log::warn!("EasyTier P2P connection failed: {e:#}");
+            (None, Err(anyhow!("Connection failed")))
+        }
     }
 }
 
@@ -291,58 +305,55 @@ async fn connect(
     signed_peer: &[u8],
 ) -> ResultType<(Child, Stream, Option<Vec<u8>>)> {
     let coordinator = Coordinator::new()?;
+    let cli = coordinator.executable.with_file_name(CLI_EXECUTABLE);
+    if !cli.is_file() {
+        bail!("EasyTier fallback is unavailable: {CLI_EXECUTABLE} is missing");
+    }
+    for attempt in 1..=MAX_CONNECT_ATTEMPTS {
+        match connect_once(&coordinator, &cli, &target, key, signed_peer).await {
+            Ok(conn) => return Ok(conn),
+            Err(err) if !err.is::<FatalConnectError>() && attempt < MAX_CONNECT_ATTEMPTS => {
+                log::warn!(
+                    "EasyTier P2P connection attempt {attempt}/{MAX_CONNECT_ATTEMPTS} failed: {err:#}; retrying"
+                );
+                sleep(CONNECT_RETRY_DELAY).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    bail!("Connection failed")
+}
+
+async fn connect_once(
+    coordinator: &Coordinator,
+    cli: &std::path::Path,
+    target: &Device,
+    key: &str,
+    signed_peer: &[u8],
+) -> ResultType<(Child, Stream, Option<Vec<u8>>)> {
     let offer: Offer = coordinator
         .request("connect", serde_json::json!({"target": target}))
         .await?;
-    if offer.target != target
+    if offer.target != *target
         || offer.initiator.id != Config::get_id()
         || offer.initiator.key != encode64(Config::get_key_pair().1)
     {
-        bail!("EasyTier session identity mismatch");
+        return Err(FatalConnectError("EasyTier session identity mismatch".to_owned()).into());
     }
-    let (process, transport) = connect_transport(&coordinator, &offer).await?;
+    let (process, transport) = connect_transport(coordinator, cli, &offer).await?;
     transport.set_nodelay(true)?;
     let addr = transport.local_addr()?;
     let mut stream = Stream::from(transport, addr);
     let pk = Client::secure_connection(&target.id, signed_peer.to_vec(), key, &mut stream).await?;
     if !stream.is_secured() || pk.is_none() {
-        bail!("EasyTier peer authentication failed");
+        return Err(FatalConnectError("EasyTier peer authentication failed".to_owned()).into());
     }
     Ok((process, stream, pk))
 }
 
-#[cfg(target_os = "windows")]
 async fn connect_transport(
     coordinator: &Coordinator,
-    offer: &Offer,
-) -> ResultType<(Child, TcpStream)> {
-    let mut process = coordinator.launch(offer, offer.initiator_ip, &[])?;
-    let peer = SocketAddr::from((offer.target_ip, DESKTOP_PORT));
-    let transport = timeout(JOIN_TIMEOUT, async {
-        loop {
-            check_process(&mut process)?;
-            let socket = TcpSocket::new_v4()?;
-            if socket
-                .bind(SocketAddr::from((offer.initiator_ip, 0)))
-                .is_ok()
-            {
-                if let Ok(Ok(stream)) =
-                    timeout(Duration::from_millis(900), socket.connect(peer)).await
-                {
-                    return Ok::<_, hbb_common::anyhow::Error>(stream);
-                }
-            }
-            sleep(Duration::from_millis(300)).await;
-        }
-    })
-    .await
-    .context("EasyTier did not establish a direct route in time")??;
-    Ok((process, transport))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-async fn connect_transport(
-    coordinator: &Coordinator,
+    cli: &std::path::Path,
     offer: &Offer,
 ) -> ResultType<(Child, TcpStream)> {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -360,33 +371,37 @@ async fn connect_transport(
             &forward,
             "--rpc-portal",
             &rpc_addr,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             "--tcp-whitelist",
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             "0",
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             "--udp-whitelist",
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             "0",
         ],
     )?;
     let transport = timeout(JOIN_TIMEOUT, async {
-        let cli = coordinator.executable.with_file_name(CLI_EXECUTABLE);
-        if !cli.is_file() {
-            bail!("EasyTier fallback is unavailable: {CLI_EXECUTABLE} is missing");
-        }
         let peer_ip = offer.target_ip.to_string();
         loop {
             check_process(&mut process)?;
             if matches!(
                 timeout(
                     Duration::from_secs(1),
-                    has_direct_route(&cli, &rpc_addr, &peer_ip)
+                    has_direct_route(cli, &rpc_addr, &peer_ip)
                 )
                 .await,
                 Ok(true)
             ) {
-                return wait_for_forwarded_handshake(local).await;
+                match timeout(HANDSHAKE_TIMEOUT, wait_for_forwarded_handshake(local)).await {
+                    Ok(Ok(stream)) => return Ok::<_, hbb_common::anyhow::Error>(stream),
+                    Ok(Err(err)) => {
+                        log::trace!("EasyTier forwarded handshake not ready yet: {err:#}");
+                    }
+                    Err(_) => {
+                        log::trace!("EasyTier forwarded handshake timed out; retrying");
+                    }
+                }
             }
             sleep(Duration::from_millis(400)).await;
         }
@@ -396,7 +411,6 @@ async fn connect_transport(
     Ok((process, transport))
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn has_direct_route(cli: &std::path::Path, rpc_addr: &str, peer_ip: &str) -> bool {
     #[derive(Deserialize)]
     struct Route {
@@ -405,7 +419,10 @@ async fn has_direct_route(cli: &std::path::Path, rpc_addr: &str, peer_ip: &str) 
     }
 
     // Avoid opening a forwarded stream while only the bootstrap peer is connected.
-    let Ok(output) = Command::new(cli)
+    let mut command = Command::new(cli);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let Ok(output) = command
         .args(["-p", rpc_addr, "--output", "json", "route"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -423,7 +440,6 @@ async fn has_direct_route(cli: &std::path::Path, rpc_addr: &str, peer_ip: &str) 
         })
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn wait_for_forwarded_handshake(local: SocketAddr) -> ResultType<TcpStream> {
     let stream = TcpStream::connect(local).await?;
     // The local listener accepts before the remote TCP connection is ready.
@@ -532,23 +548,6 @@ struct IncomingTransport {
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl IncomingTransport {
-    #[cfg(target_os = "windows")]
-    async fn start(coordinator: &Coordinator, offer: &Offer) -> ResultType<Self> {
-        let mut process = coordinator.launch(offer, offer.target_ip, &[])?;
-        let listener = loop {
-            check_process(&mut process)?;
-            match TcpListener::bind((offer.target_ip, DESKTOP_PORT)).await {
-                Ok(listener) => break listener,
-                Err(err) if err.kind() == std::io::ErrorKind::AddrNotAvailable => {
-                    sleep(Duration::from_millis(300)).await;
-                }
-                Err(err) => return Err(err.into()),
-            }
-        };
-        Ok(Self { process, listener })
-    }
-
-    #[cfg(target_os = "linux")]
     async fn start(coordinator: &Coordinator, offer: &Offer) -> ResultType<Self> {
         let [_, _, subnet, host] = offer.target_ip.octets();
         // A distinct loopback address lets each offer keep the same overlay TCP port.
@@ -581,11 +580,6 @@ impl IncomingTransport {
                     bail!("EasyTier stopped before connecting ({})", status?);
                 }
             };
-            #[cfg(target_os = "windows")]
-            if remote.ip() == std::net::IpAddr::V4(offer.initiator_ip) {
-                return Ok((stream, remote));
-            }
-            #[cfg(target_os = "linux")]
             if remote.ip().is_loopback() {
                 // EasyTier terminates the local TCP leg. Admission uses the peer in the
                 // authenticated offer and RustDesk still authenticates the desktop session.
@@ -725,7 +719,6 @@ fn nat_label(udp_nat: i32) -> &'static str {
 mod tests {
     use super::{nat_label, udp_nat_from_stun};
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[hbb_common::tokio::test]
     async fn waits_for_the_forwarded_handshake() {
         use hbb_common::tokio::{
