@@ -678,55 +678,123 @@ fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
         if c == nil {
             bail!("Failed to call [NSCursor currentSystemCursor]");
         }
-        let hotspot: NSPoint = msg_send![c, hotSpot];
-        let img: id = msg_send![c, image];
-        let size: NSSize = msg_send![img, size];
-        let reps: id = msg_send![img, representations];
-        if reps == nil {
-            bail!("Failed to call [NSImage representations]");
+        let mut cd = cursor_data_from_nscursor(c, hcursor)?;
+        if let Some(standard_id) = standard_macos_cursor_wire_id(&cd) {
+            cd.id = standard_id;
         }
-        let nreps: usize = msg_send![reps, count];
-        if nreps == 0 {
-            bail!("Get empty [NSImage representations]");
+        Ok(cd)
+    }
+}
+
+unsafe fn cursor_data_from_nscursor(c: id, id_val: u64) -> ResultType<CursorData> {
+    if c == nil {
+        bail!("Null NSCursor");
+    }
+    let hotspot: NSPoint = msg_send![c, hotSpot];
+    let img: id = msg_send![c, image];
+    if img == nil {
+        bail!("Null [NSCursor image]");
+    }
+    let size: NSSize = msg_send![img, size];
+    if size.width <= 0.0 || size.height <= 0.0 {
+        bail!("Empty [NSImage size]");
+    }
+    let reps: id = msg_send![img, representations];
+    if reps == nil {
+        bail!("Failed to call [NSImage representations]");
+    }
+    let nreps: usize = msg_send![reps, count];
+    if nreps == 0 {
+        bail!("Get empty [NSImage representations]");
+    }
+    let rep: id = msg_send![reps, objectAtIndex: 0];
+    let responds: BOOL = msg_send![rep, respondsToSelector: sel!(colorAtX:y:)];
+    if responds == NO {
+        bail!("Unsupported NSImageRep for cursor capture");
+    }
+    let mut colors: Vec<u8> = Vec::new();
+    colors.reserve((size.height * size.width) as usize * 4);
+    for y in 0..(size.height as _) {
+        for x in 0..(size.width as _) {
+            let color: id = msg_send![rep, colorAtX:x as cocoa::foundation::NSInteger y:y as cocoa::foundation::NSInteger];
+            if color == nil {
+                continue;
+            }
+            let r: f64 = msg_send![color, redComponent];
+            let g: f64 = msg_send![color, greenComponent];
+            let b: f64 = msg_send![color, blueComponent];
+            let a: f64 = msg_send![color, alphaComponent];
+            colors.push((r * 255.) as _);
+            colors.push((g * 255.) as _);
+            colors.push((b * 255.) as _);
+            colors.push((a * 255.) as _);
         }
-        let rep: id = msg_send![reps, objectAtIndex: 0];
-        /*
-        let n: id = msg_send![class!(NSNumber), numberWithFloat:1.0];
-        let props: id = msg_send![class!(NSDictionary), dictionaryWithObject:n forKey:NSString::alloc(nil).init_str("NSImageCompressionFactor")];
-        let image_data: id = msg_send![rep, representationUsingType:2 properties:props];
-        let () = msg_send![image_data, writeToFile:NSString::alloc(nil).init_str("cursor.jpg") atomically:0];
-        */
-        let mut colors: Vec<u8> = Vec::new();
-        colors.reserve((size.height * size.width) as usize * 4);
-        // TIFF is rgb colorspace, no need to convert
-        // let cs: id = msg_send![class!(NSColorSpace), sRGBColorSpace];
-        for y in 0..(size.height as _) {
-            for x in 0..(size.width as _) {
-                let color: id = msg_send![rep, colorAtX:x as cocoa::foundation::NSInteger y:y as cocoa::foundation::NSInteger];
-                // let color: id = msg_send![color, colorUsingColorSpace: cs];
-                if color == nil {
-                    continue;
-                }
-                let r: f64 = msg_send![color, redComponent];
-                let g: f64 = msg_send![color, greenComponent];
-                let b: f64 = msg_send![color, blueComponent];
-                let a: f64 = msg_send![color, alphaComponent];
-                colors.push((r * 255.) as _);
-                colors.push((g * 255.) as _);
-                colors.push((b * 255.) as _);
-                colors.push((a * 255.) as _);
+    }
+    Ok(CursorData {
+        id: id_val,
+        colors: colors.into(),
+        hotx: hotspot.x as _,
+        hoty: hotspot.y as _,
+        width: size.width as _,
+        height: size.height as _,
+        ..Default::default()
+    })
+}
+
+unsafe fn standard_macos_cursor_wire_id(cd: &CursorData) -> Option<u64> {
+    use crate::StandardCursor;
+    use std::{collections::HashMap, sync::OnceLock};
+
+    static MAP: OnceLock<HashMap<u64, u64>> = OnceLock::new();
+    let map = MAP.get_or_init(|| unsafe {
+        let mut table = HashMap::new();
+        let cls = class!(NSCursor);
+        let entries: [(id, StandardCursor); 13] = [
+            (msg_send![cls, arrowCursor], StandardCursor::Basic),
+            (msg_send![cls, IBeamCursor], StandardCursor::Text),
+            (msg_send![cls, pointingHandCursor], StandardCursor::Click),
+            (msg_send![cls, openHandCursor], StandardCursor::Grab),
+            (msg_send![cls, closedHandCursor], StandardCursor::Grabbing),
+            (msg_send![cls, crosshairCursor], StandardCursor::Precise),
+            (
+                msg_send![cls, operationNotAllowedCursor],
+                StandardCursor::Forbidden,
+            ),
+            (
+                msg_send![cls, resizeLeftRightCursor],
+                StandardCursor::ResizeLeftRight,
+            ),
+            (
+                msg_send![cls, resizeUpDownCursor],
+                StandardCursor::ResizeUpDown,
+            ),
+            (msg_send![cls, resizeLeftCursor], StandardCursor::ResizeLeft),
+            (
+                msg_send![cls, resizeRightCursor],
+                StandardCursor::ResizeRight,
+            ),
+            (msg_send![cls, resizeUpCursor], StandardCursor::ResizeUp),
+            (msg_send![cls, resizeDownCursor], StandardCursor::ResizeDown),
+        ];
+        for (cursor, kind) in entries {
+            if let Ok(sample) = cursor_data_from_nscursor(cursor, 0) {
+                let content_id = crate::cursor_content_id(
+                    sample.width,
+                    sample.height,
+                    sample.hotx,
+                    sample.hoty,
+                    &sample.colors,
+                );
+                table.entry(content_id).or_insert(kind.wire_id());
             }
         }
-        Ok(CursorData {
-            id: hcursor,
-            colors: colors.into(),
-            hotx: hotspot.x as _,
-            hoty: hotspot.y as _,
-            width: size.width as _,
-            height: size.height as _,
-            ..Default::default()
-        })
+        table
+    });
+    if map.is_empty() {
+        return None;
     }
+    let content_id = crate::cursor_content_id(cd.width, cd.height, cd.hotx, cd.hoty, &cd.colors);
+    map.get(&content_id).copied()
 }
 
 fn get_active_user(t: &str) -> String {

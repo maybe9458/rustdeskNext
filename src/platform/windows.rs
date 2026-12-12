@@ -323,8 +323,9 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
             ii.0.yHotspot += 1;
         }
 
+        let id = standard_cursor_wire_id(hcursor).unwrap_or(hcursor);
         Ok(CursorData {
-            id: hcursor,
+            id,
             colors: cbits.into(),
             hotx: ii.0.xHotspot as _,
             hoty: ii.0.yHotspot as _,
@@ -333,6 +334,38 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
             ..Default::default()
         })
     }
+}
+
+fn standard_cursor_wire_id(hcursor: u64) -> Option<u64> {
+    use crate::StandardCursor;
+    use winapi::um::winuser::{
+        LoadCursorW, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO,
+        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
+    };
+
+    let map = [
+        (IDC_ARROW, StandardCursor::Basic),
+        (IDC_IBEAM, StandardCursor::Text),
+        (IDC_HAND, StandardCursor::Click),
+        (IDC_WAIT, StandardCursor::Wait),
+        (IDC_APPSTARTING, StandardCursor::Progress),
+        (IDC_NO, StandardCursor::Forbidden),
+        (IDC_SIZENS, StandardCursor::ResizeUpDown),
+        (IDC_SIZEWE, StandardCursor::ResizeLeftRight),
+        (IDC_SIZENWSE, StandardCursor::ResizeUpLeftDownRight),
+        (IDC_SIZENESW, StandardCursor::ResizeUpRightDownLeft),
+        (IDC_SIZEALL, StandardCursor::Move),
+        (IDC_CROSS, StandardCursor::Precise),
+        (IDC_HELP, StandardCursor::Help),
+    ];
+
+    for (idc, kind) in map {
+        let std_handle = unsafe { LoadCursorW(null_mut(), idc) } as usize as u64;
+        if std_handle != 0 && std_handle == hcursor {
+            return Some(kind.wire_id());
+        }
+    }
+    None
 }
 
 #[inline]

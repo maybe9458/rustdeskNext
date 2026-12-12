@@ -30,6 +30,32 @@ import 'package:flutter_hbb/native/custom_cursor.dart'
 
 final SimpleWrapper<bool> _firstEnterImage = SimpleWrapper(false);
 
+const Map<String, SystemMouseCursor> _kStandardSystemCursors = {
+  '9007199254740737': SystemMouseCursors.basic,
+  '9007199254740738': SystemMouseCursors.text,
+  '9007199254740739': SystemMouseCursors.click,
+  '9007199254740740': SystemMouseCursors.wait,
+  '9007199254740741': SystemMouseCursors.progress,
+  '9007199254740742': SystemMouseCursors.forbidden,
+  '9007199254740743': SystemMouseCursors.grab,
+  '9007199254740744': SystemMouseCursors.grabbing,
+  '9007199254740745': SystemMouseCursors.resizeUpDown,
+  '9007199254740746': SystemMouseCursors.resizeLeftRight,
+  '9007199254740747': SystemMouseCursors.resizeUpLeftDownRight,
+  '9007199254740748': SystemMouseCursors.resizeUpRightDownLeft,
+  '9007199254740749': SystemMouseCursors.move,
+  '9007199254740750': SystemMouseCursors.precise,
+  '9007199254740751': SystemMouseCursors.help,
+  '9007199254740752': SystemMouseCursors.allScroll,
+  '9007199254740753': SystemMouseCursors.resizeLeft,
+  '9007199254740754': SystemMouseCursors.resizeRight,
+  '9007199254740755': SystemMouseCursors.resizeUp,
+  '9007199254740756': SystemMouseCursors.resizeDown,
+};
+
+SystemMouseCursor? standardSystemCursorForId(String id) =>
+    _kStandardSystemCursors[id];
+
 // Used to skip session close if "move to new window" is clicked.
 final Map<String, bool> closeSessionOnDispose = {};
 
@@ -204,8 +230,6 @@ class _RemotePageState extends State<RemotePage>
       // Session option should be set after models.dart/FFI.start
       _showRemoteCursor.value = bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: 'show-remote-cursor');
-      _zoomCursor.value = bind.sessionGetToggleOptionSync(
-          sessionId: sessionId, arg: kOptionZoomCursor);
     });
     DesktopMultiWindow.addListener(this);
     // if (!_isCustomCursorInited) {
@@ -1214,7 +1238,8 @@ class _ImagePaintState extends State<ImagePaint> {
   double _getDesktopCursorScale(CanvasModel c, double dpr) {
     final peer = widget.ffi.ffiModel;
     if (!zoomCursor.value &&
-        peer.pi.platform == kPeerPlatformMacOS &&
+        (peer.pi.platform == kPeerPlatformMacOS ||
+            peer.pi.platform == kPeerPlatformWindows) &&
         (c.viewStyle.style == kRemoteViewStyleAdaptive ||
             c.viewStyle.style == kRemoteViewStyleCustom)) {
       return isWindows ? dpr : 1.0;
@@ -1349,6 +1374,10 @@ class _ImagePaintState extends State<ImagePaint> {
 
   MouseCursor _buildCustomCursor(BuildContext context, double scale) {
     final cursor = Provider.of<CursorModel>(context);
+    final systemCursor = standardSystemCursorForId(cursor.id);
+    if (systemCursor != null) {
+      return systemCursor;
+    }
     final cache = cursor.cache ?? preDefaultCursor.cache;
     return buildCursorOfCache(cursor, scale, cache);
   }

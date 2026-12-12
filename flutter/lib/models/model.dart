@@ -3195,6 +3195,8 @@ class CursorModel with ChangeNotifier {
   double get hotx => _hotx;
   double get hoty => _hoty;
 
+  String get id => _id;
+
   set id(String id) {
     if (_id != id) _unavailable = null;
     _id = id;

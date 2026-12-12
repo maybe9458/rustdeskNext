@@ -557,7 +557,10 @@ fn cursor_shape_message(
     mut data: CursorData,
     compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Arc<Message> {
-    data.id = crate::cursor_content_id(data.width, data.height, data.hotx, data.hoty, &data.colors);
+    if !crate::is_standard_cursor_id(data.id) {
+        data.id =
+            crate::cursor_content_id(data.width, data.height, data.hotx, data.hoty, &data.colors);
+    }
     if let Some(msg) = cursor_data_message(data.id) {
         return msg;
     }

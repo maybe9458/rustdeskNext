@@ -135,7 +135,6 @@ const _kToolbarCursorActionIds = <String>[
   kShortcutActionToggleShowRemoteCursor,
   kShortcutActionToggleFollowRemoteCursor,
   kShortcutActionToggleFollowRemoteWindow,
-  kShortcutActionToggleZoomCursor,
 ];
 
 const _kToolbarDisplayToggleActionIds = <String>[
@@ -1027,25 +1026,6 @@ Future<List<TToggleMenu>> toolbarCursor(
           value = bind.sessionGetToggleOptionSync(
               sessionId: sessionId, arg: option);
         }));
-  }
-  // zoom cursor
-  final viewStyle = await bind.sessionGetViewStyle(sessionId: sessionId) ?? '';
-  if (!isMobile &&
-      pi.platform != kPeerPlatformAndroid &&
-      viewStyle != kRemoteViewStyleOriginal) {
-    final option = 'zoom-cursor';
-    final peerState = PeerBoolOption.find(id, option);
-    v.add(TToggleMenu(
-      child: Text(translate('Zoom cursor')),
-      value: peerState.value,
-      actionId: kShortcutActionToggleZoomCursor,
-      onChanged: (value) async {
-        if (value == null) return;
-        await bind.sessionToggleOption(sessionId: sessionId, value: option);
-        peerState.value =
-            bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-      },
-    ));
   }
   return _registerToggleMenuShortcuts(ffi, v,
       ownedActionIds: _kToolbarCursorActionIds);

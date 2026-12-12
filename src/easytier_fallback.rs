@@ -1,6 +1,9 @@
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-use crate::server::{self, ServerPtr};
-use crate::{client::Client, decode_id_pk, encode64, get_rs_pk, kcp_stream::KcpStream};
+use crate::{
+    client::Client,
+    decode_id_pk, encode64, get_rs_pk,
+    kcp_stream::KcpStream,
+    server::{self, ServerPtr},
+};
 use hbb_common::{
     anyhow::{anyhow, Context},
     bail,
@@ -8,18 +11,16 @@ use hbb_common::{
     log,
     sodiumoxide::crypto::sign,
     tokio::{
-        net::TcpStream,
+        self,
+        net::{TcpListener, TcpStream},
         process::{Child, Command},
         time::{sleep, timeout},
     },
     ResultType, Stream,
 };
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-use hbb_common::tokio::{self, net::TcpListener};
 use serde::{Deserialize, Serialize};
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-use std::collections::HashMap;
 use std::{
+    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::Stdio,
@@ -98,7 +99,6 @@ struct Offer {
     target_ip: Ipv4Addr,
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Deserialize)]
 struct Inbox {
     offers: Vec<Offer>,
@@ -450,7 +450,6 @@ async fn wait_for_forwarded_handshake(local: SocketAddr) -> ResultType<TcpStream
     Ok(stream)
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) async fn receive_invites(server: ServerPtr) {
     use hbb_common::tokio::time::Instant;
 
@@ -494,7 +493,6 @@ pub(crate) async fn receive_invites(server: ServerPtr) {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn accepts_incoming() -> bool {
     // The overlay peer address cannot be used to evaluate a real-address ACL.
     !config::is_outgoing_only()
@@ -503,12 +501,44 @@ fn accepts_incoming() -> bool {
         && !config::option2bool("stop-service", &Config::get_option("stop-service"))
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn incoming_listener_lock() -> &'static hbb_common::tokio::sync::Mutex<()> {
+    use hbb_common::tokio::sync::Mutex;
+    use std::sync::OnceLock;
+
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 async fn receive_offer(
     coordinator: &Coordinator,
     offer: &Offer,
     server: ServerPtr,
 ) -> ResultType<()> {
+    #[cfg(target_os = "macos")]
+    let (_transport, stream, remote) = timeout(JOIN_TIMEOUT, async {
+        // macOS lo0 only configures 127.0.0.1 by default; serialize handshakes on
+        // 127.0.0.1:DESKTOP_PORT and release the listener as soon as accepted.
+        let _listener_guard = incoming_listener_lock().lock().await;
+        let mut incoming = IncomingTransport::start(coordinator, offer)
+            .await
+            .map_err(|err| {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(60),
+                    warn,
+                    "EasyTier could not start for an incoming session: {err}"
+                );
+                err
+            })?;
+        let (stream, remote) = incoming.accept(offer).await?;
+        let IncomingTransport { process, listener } = incoming;
+        drop(listener);
+        drop(_listener_guard);
+        Ok::<_, hbb_common::anyhow::Error>((process, stream, remote))
+    })
+    .await
+    .context("EasyTier incoming connection timed out")??;
+    #[cfg(not(target_os = "macos"))]
     let (_transport, stream, remote) = timeout(JOIN_TIMEOUT, async {
         let mut incoming = IncomingTransport::start(coordinator, offer)
             .await
@@ -539,19 +569,22 @@ async fn receive_offer(
     .await
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct IncomingTransport {
     // Stop forwarding before releasing the listener's address.
     process: Child,
     listener: TcpListener,
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl IncomingTransport {
     async fn start(coordinator: &Coordinator, offer: &Offer) -> ResultType<Self> {
-        let [_, _, subnet, host] = offer.target_ip.octets();
-        // A distinct loopback address lets each offer keep the same overlay TCP port.
-        let local_ip = Ipv4Addr::new(127, 231, subnet, host);
+        #[cfg(target_os = "macos")]
+        let local_ip = Ipv4Addr::LOCALHOST;
+        #[cfg(not(target_os = "macos"))]
+        let local_ip = {
+            let [_, _, subnet, host] = offer.target_ip.octets();
+            // A distinct loopback address lets each offer keep the same overlay TCP port.
+            Ipv4Addr::new(127, 231, subnet, host)
+        };
         let listener = TcpListener::bind((local_ip, DESKTOP_PORT)).await?;
         let route = format!("{local_ip}/32->{}/32", offer.target_ip);
         let process = coordinator.launch(

@@ -322,7 +322,7 @@ impl RendezvousMediator {
         }
         check_zombie();
         let server = new_server();
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         tokio::spawn(crate::easytier_fallback::receive_invites(server.clone()));
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();

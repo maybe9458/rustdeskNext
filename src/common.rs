@@ -165,6 +165,79 @@ pub fn is_peer_naming_cursors_by_content(ver: i64) -> bool {
     ver >= hbb_common::get_version_number("1.5.0")
 }
 
+pub const STANDARD_CURSOR_ID_BASE: u64 = 0x001F_FFFF_FFFF_FF00;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StandardCursor {
+    Basic = 1,
+    Text = 2,
+    Click = 3,
+    Wait = 4,
+    Progress = 5,
+    Forbidden = 6,
+    Grab = 7,
+    Grabbing = 8,
+    ResizeUpDown = 9,
+    ResizeLeftRight = 10,
+    ResizeUpLeftDownRight = 11,
+    ResizeUpRightDownLeft = 12,
+    Move = 13,
+    Precise = 14,
+    Help = 15,
+    AllScroll = 16,
+    ResizeLeft = 17,
+    ResizeRight = 18,
+    ResizeUp = 19,
+    ResizeDown = 20,
+}
+
+impl StandardCursor {
+    pub const fn wire_id(self) -> u64 {
+        STANDARD_CURSOR_ID_BASE + self as u64
+    }
+}
+
+pub const fn is_standard_cursor_id(id: u64) -> bool {
+    id >= STANDARD_CURSOR_ID_BASE + StandardCursor::Basic as u64
+        && id <= STANDARD_CURSOR_ID_BASE + StandardCursor::ResizeDown as u64
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn standard_cursor_from_x11_name(name: &str) -> Option<StandardCursor> {
+    match name {
+        "left_ptr" | "default" | "arrow" | "top_left_arrow" => Some(StandardCursor::Basic),
+        "xterm" | "text" | "ibeam" => Some(StandardCursor::Text),
+        "hand1" | "hand2" | "pointer" | "pointing_hand" => Some(StandardCursor::Click),
+        "watch" | "wait" => Some(StandardCursor::Wait),
+        "left_ptr_watch" | "progress" | "half-busy" => Some(StandardCursor::Progress),
+        "crossed_circle" | "not-allowed" | "no-drop" | "forbidden" => {
+            Some(StandardCursor::Forbidden)
+        }
+        "grab" | "openhand" => Some(StandardCursor::Grab),
+        "grabbing" | "closedhand" => Some(StandardCursor::Grabbing),
+        "sb_v_double_arrow" | "ns-resize" | "v_double_arrow" | "row-resize" | "size_ver" => {
+            Some(StandardCursor::ResizeUpDown)
+        }
+        "sb_h_double_arrow" | "ew-resize" | "h_double_arrow" | "col-resize" | "size_hor" => {
+            Some(StandardCursor::ResizeLeftRight)
+        }
+        "nwse-resize" | "bd_double_arrow" | "size_fdiag" | "top_left_corner"
+        | "bottom_right_corner" => Some(StandardCursor::ResizeUpLeftDownRight),
+        "nesw-resize" | "fd_double_arrow" | "size_bdiag" | "top_right_corner"
+        | "bottom_left_corner" => Some(StandardCursor::ResizeUpRightDownLeft),
+        "fleur" | "move" => Some(StandardCursor::Move),
+        "all-scroll" => Some(StandardCursor::AllScroll),
+        "crosshair" | "cross" | "tcross" => Some(StandardCursor::Precise),
+        "question_arrow" | "help" => Some(StandardCursor::Help),
+        "left_side" | "w-resize" => Some(StandardCursor::ResizeLeft),
+        "right_side" | "e-resize" => Some(StandardCursor::ResizeRight),
+        "top_side" | "n-resize" => Some(StandardCursor::ResizeUp),
+        "bottom_side" | "s-resize" => Some(StandardCursor::ResizeDown),
+        _ => None,
+    }
+}
+
 /// One id per cursor look, however many handles a platform gives it. Held to 53 bits: the web
 /// client decodes a u64 into a JS number and drops the whole message when it does not fit.
 pub fn cursor_content_id(width: i32, height: i32, hotx: i32, hoty: i32, colors: &[u8]) -> u64 {
@@ -173,7 +246,12 @@ pub fn cursor_content_id(width: i32, height: i32, hotx: i32, hoty: i32, colors: 
         hasher.update(&v.to_le_bytes());
     }
     hasher.update(colors);
-    hasher.digest() & ((1 << 53) - 1)
+    let id = hasher.digest() & ((1 << 53) - 1);
+    if id >= STANDARD_CURSOR_ID_BASE {
+        id ^ 0x100
+    } else {
+        id
+    }
 }
 
 #[inline]
@@ -3250,9 +3328,26 @@ mod tests {
         const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
         for colors in [&b"arrow"[..], b"beam", b"hand", b""] {
             for hotx in 0..64 {
-                assert!(cursor_content_id(32, 32, hotx, 0, colors) <= MAX_SAFE_INTEGER);
+                let id = cursor_content_id(32, 32, hotx, 0, colors);
+                assert!(id <= MAX_SAFE_INTEGER);
+                assert!(!is_standard_cursor_id(id));
             }
         }
+    }
+
+    #[test]
+    fn standard_cursor_ids_fit_safe_integer_and_map_x11_names() {
+        const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+        assert_eq!(StandardCursor::Basic.wire_id(), 9_007_199_254_740_737);
+        assert_eq!(StandardCursor::ResizeDown.wire_id(), 9_007_199_254_740_756);
+        assert!(StandardCursor::ResizeDown.wire_id() <= MAX_SAFE_INTEGER);
+        assert!(is_standard_cursor_id(StandardCursor::Basic.wire_id()));
+        assert!(is_standard_cursor_id(StandardCursor::ResizeDown.wire_id()));
+        assert!(!is_standard_cursor_id(STANDARD_CURSOR_ID_BASE));
+        assert_eq!(standard_cursor_from_x11_name("left_ptr"), Some(StandardCursor::Basic));
+        assert_eq!(standard_cursor_from_x11_name("xterm"), Some(StandardCursor::Text));
+        assert_eq!(standard_cursor_from_x11_name("pointer"), Some(StandardCursor::Click));
+        assert_eq!(standard_cursor_from_x11_name("custom_brush"), None);
     }
 
     fn interval_maker() -> Interval {

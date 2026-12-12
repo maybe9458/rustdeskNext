@@ -375,7 +375,11 @@ extern "C" {
 
 #[link(name = "Xfixes")]
 extern "C" {
-    // fn XFixesQueryExtension(dpy: *mut c_void, event: *mut c_int, error: *mut c_int) -> c_int;
+    fn XFixesQueryVersion(
+        dpy: *mut c_void,
+        major_version_return: *mut c_int,
+        minor_version_return: *mut c_int,
+    ) -> c_int;
     fn XFixesGetCursorImage(dpy: *mut c_void) -> *const xcb_xfixes_get_cursor_image;
     fn XFree(data: *mut c_void);
 }
@@ -391,6 +395,8 @@ pub struct xcb_xfixes_get_cursor_image {
     pub yhot: u16,
     pub cursor_serial: c_long,
     pub pixels: *const c_long,
+    pub atom: c_ulong,
+    pub name: *const c_char,
 }
 
 #[inline]
@@ -819,6 +825,18 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
                         cd.height = (*img).height as _;
                         // to-do: how about if it is 0
                         cd.id = (*img).cursor_serial as _;
+                        let mut major: c_int = 0;
+                        let mut minor: c_int = 0;
+                        if XFixesQueryVersion(**d, &mut major, &mut minor) != 0
+                            && major >= 2
+                            && !(*img).name.is_null()
+                        {
+                            if let Ok(name) = std::ffi::CStr::from_ptr((*img).name).to_str() {
+                                if let Some(kind) = crate::standard_cursor_from_x11_name(name) {
+                                    cd.id = kind.wire_id();
+                                }
+                            }
+                        }
                         let pixels =
                             std::slice::from_raw_parts((*img).pixels, (cd.width * cd.height) as _);
                         // cd.colors.resize(pixels.len() * 4, 0);

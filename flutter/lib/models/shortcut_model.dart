@@ -220,6 +220,7 @@ class ShortcutModel {
       includeViewModeShortcut: true,
       includeVoiceCallShortcut: !isWeb && !isIOS,
       excludedActions: Set.unmodifiable({
+        kShortcutActionToggleZoomCursor,
         if (!isDesktop) ...[
           kShortcutActionSwitchDisplayAll,
           kShortcutActionToggleEnableFileCopyPaste,
@@ -229,7 +230,6 @@ class ShortcutModel {
           kShortcutActionKeyboardModeMap,
           kShortcutActionKeyboardModeTranslate,
           kShortcutActionToggleShowMyCursor,
-          kShortcutActionToggleZoomCursor,
         ],
       }),
     );
