@@ -840,5 +840,15 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Detecting...", ""),
         ("Unknown NAT type", ""),
         ("Connection failed", ""),
+        ("Screen wall", ""),
+        ("Add device", ""),
+        ("Start all", ""),
+        ("Stop all", ""),
+        ("Double-click to control", ""),
+        ("Password required", ""),
+        ("Paused", ""),
+        ("Up to 6 devices", ""),
+        ("Drop files to send to remote desktop", ""),
+        ("Sent to remote desktop", ""),
    ].iter().cloned().collect();
 }

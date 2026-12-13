@@ -3589,6 +3589,32 @@ impl Connection {
                             if JobType::from_proto(s.file_type) == JobType::Printer {
                                 handle_fa = true;
                             }
+                        } else {
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            if self.authorized && !self.terminal && !self.view_camera {
+                                match fa.union.as_ref() {
+                                    Some(file_action::Union::Receive(r))
+                                        if r.path.starts_with(
+                                            crate::ui_cm_interface::DESKTOP_DROP_PREFIX,
+                                        ) =>
+                                    {
+                                        if self.file {
+                                            handle_fa = true;
+                                        } else {
+                                            self.send(fs::new_error(r.id, "Permission denied", 0))
+                                                .await;
+                                            return true;
+                                        }
+                                    }
+                                    Some(
+                                        file_action::Union::Cancel(_)
+                                        | file_action::Union::SendConfirm(_),
+                                    ) if self.file => {
+                                        handle_fa = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                     }
                     if handle_fa {

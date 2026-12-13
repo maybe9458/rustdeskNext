@@ -52,6 +52,55 @@ use std::{
 #[cfg(not(any(target_os = "ios")))]
 const DEFAULT_MAX_VALIDATED_FILES: usize = 10_000;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const DESKTOP_DROP_PREFIX: &str = ":desktop:";
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn desktop_drop_base_dir() -> PathBuf {
+    if let Some(user) = hbb_common::directories_next::UserDirs::new() {
+        if let Some(desktop) = user.desktop_dir() {
+            if desktop.exists() {
+                return desktop.to_path_buf();
+            }
+        }
+    }
+    let home = Config::get_home();
+    let desktop = home.join("Desktop");
+    if desktop.exists() {
+        return desktop;
+    }
+    home
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn resolve_desktop_drop_path_in_dir(raw: &str, base_dir: &std::path::Path) -> ResultType<PathBuf> {
+    let Some(name) = raw.strip_prefix(DESKTOP_DROP_PREFIX) else {
+        return Ok(PathBuf::from(raw));
+    };
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        bail!("Invalid file name");
+    }
+    let mut comps = std::path::Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(base_dir.join(name)),
+        _ => bail!("Invalid file name"),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn resolve_desktop_drop_path(raw: &str) -> ResultType<PathBuf> {
+    if !raw.starts_with(DESKTOP_DROP_PREFIX) {
+        return Ok(PathBuf::from(raw));
+    }
+    resolve_desktop_drop_path_in_dir(raw, &desktop_drop_base_dir())
+}
+
 /// Maximum number of files allowed in a single file transfer request.
 ///
 /// This limit prevents excessive I/O and memory usage when dealing with
@@ -1090,13 +1139,25 @@ async fn handle_fs(
                 })
                 .collect();
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let target_path = match resolve_desktop_drop_path(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    log::warn!("Reject invalid desktop drop path {}: {}", path, e);
+                    send_raw(fs::new_error(id, e, file_num), tx);
+                    return;
+                }
+            };
+            #[cfg(target_os = "android")]
+            let target_path = PathBuf::from(&path);
+
             // cm has no show_hidden context
             // dummy remote, show_hidden, is_remote
             let mut job = fs::TransferJob::new_write(
                 id,
                 fs::JobType::Generic,
                 "".to_string(),
-                fs::DataSource::FilePath(PathBuf::from(&path)),
+                fs::DataSource::FilePath(target_path),
                 file_num,
                 false,
                 false,
@@ -1910,5 +1971,34 @@ mod tests {
                 _ => panic!("unexpected data"),
             }
         });
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn resolve_desktop_drop_path_validates_single_filename() {
+        let base = std::path::Path::new("/tmp/fake-desktop");
+        assert_eq!(
+            super::resolve_desktop_drop_path_in_dir(":desktop:report.pdf", base).unwrap(),
+            base.join("report.pdf")
+        );
+        assert_eq!(
+            super::resolve_desktop_drop_path_in_dir("/regular/path.txt", base).unwrap(),
+            std::path::PathBuf::from("/regular/path.txt")
+        );
+        for bad in [
+            ":desktop:",
+            ":desktop:.",
+            ":desktop:..",
+            ":desktop:../escape.txt",
+            ":desktop:sub/file.txt",
+            ":desktop:sub\\file.txt",
+            ":desktop:/abs.txt",
+        ] {
+            assert!(
+                super::resolve_desktop_drop_path_in_dir(bad, base).is_err(),
+                "expected rejection for {}",
+                bad
+            );
+        }
     }
 }

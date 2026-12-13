@@ -2558,6 +2558,8 @@ pub struct LoginConfigHandler {
     pub enable_trusted_devices: bool,
     pub record_state: bool,
     pub record_permission: bool,
+    #[cfg(feature = "flutter")]
+    screen_wall_preview: bool,
 }
 
 impl Deref for LoginConfigHandler {
@@ -2728,6 +2730,10 @@ impl LoginConfigHandler {
     pub fn save_config(&mut self, config: PeerConfig) {
         config.store(&self.id);
         self.config = config;
+        #[cfg(feature = "flutter")]
+        if self.screen_wall_preview {
+            self.apply_screen_wall_preview_overrides();
+        }
     }
 
     /// Set an option for handler's [`PeerConfig`].
@@ -2858,6 +2864,20 @@ impl LoginConfigHandler {
         } else {
             "".to_owned()
         }
+    }
+
+    #[cfg(feature = "flutter")]
+    fn apply_screen_wall_preview_overrides(&mut self) {
+        self.config.disable_audio.v = true;
+        self.config.disable_clipboard.v = true;
+        self.config.view_only.v = true;
+        self.config.image_quality = "low".to_owned();
+    }
+
+    #[cfg(feature = "flutter")]
+    pub fn enable_screen_wall_preview(&mut self) {
+        self.screen_wall_preview = true;
+        self.apply_screen_wall_preview_overrides();
     }
 
     /// Toggle an option in the handler.

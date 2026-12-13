@@ -106,6 +106,7 @@ class FileModel {
   }
 
   Future<void> refreshAll() async {
+    if (parent.target?.connType != ConnType.fileTransfer) return;
     if (!isWeb) await localController.refresh();
     await remoteController.refresh();
   }

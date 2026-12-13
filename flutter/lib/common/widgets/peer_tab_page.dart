@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
+import 'package:flutter_hbb/desktop/widgets/screen_wall.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
     as mod_menu;
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -69,6 +70,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     ),
   ];
   RelativeRect? mobileTabContextMenuPos;
+  bool _showScreenWall = false;
 
   final isOptVisiableFixed = isOptionFixed(kOptionPeerTabVisible);
 
@@ -90,6 +92,11 @@ class _PeerTabPageState extends State<PeerTabPage>
   }
 
   Future<void> handleTabSelection(int tabIndex) async {
+    if (_showScreenWall) {
+      setState(() {
+        _showScreenWall = false;
+      });
+    }
     if (tabIndex < entries.length) {
       if (tabIndex != gFFI.peerTabModel.currentTab) {
         gFFI.peerTabModel.setCurrentTabCachedPeers([]);
@@ -124,7 +131,7 @@ class _PeerTabPageState extends State<PeerTabPage>
                             _createSwitchBar(context))),
                     if (stateGlobal.isPortrait.isTrue)
                       ..._portraitRightActions(context)
-                    else
+                    else if (!(isDesktop && _showScreenWall))
                       ..._landscapeRightActions(context)
                   ],
                 )),
@@ -135,16 +142,60 @@ class _PeerTabPageState extends State<PeerTabPage>
     );
   }
 
+  Widget _buildScreenWallTab(BuildContext context) {
+    final selected = _showScreenWall;
+    final color = selected
+        ? MyTheme.tabbar(context).selectedTextColor
+        : MyTheme.tabbar(context).unSelectedTextColor
+      ?..withOpacity(0.5);
+    final hover = false.obs;
+    final deco = BoxDecoration(
+        color: Theme.of(context).colorScheme.background,
+        borderRadius: BorderRadius.circular(6));
+    final decoBorder = BoxDecoration(
+        border: Border(
+      bottom: BorderSide(width: 2, color: color!),
+    ));
+    return Obx(() => Tooltip(
+          preferBelow: false,
+          message: translate('Screen wall'),
+          child: InkWell(
+            child: Container(
+              height: 32,
+              alignment: Alignment.center,
+              decoration: (hover.value
+                  ? (selected ? decoBorder : deco)
+                  : (selected ? decoBorder : null)),
+              child: Icon(Icons.grid_view_rounded, color: color)
+                  .paddingSymmetric(horizontal: 4),
+            ).paddingSymmetric(horizontal: 4),
+            onTap: () {
+              final model = gFFI.peerTabModel;
+              if (model.multiSelectionMode) {
+                model.setMultiSelectionMode(false);
+              }
+              if (!_showScreenWall) {
+                setState(() {
+                  _showScreenWall = true;
+                });
+              }
+            },
+            onHover: (value) => hover.value = value,
+          ),
+        ));
+  }
+
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     var counter = -1;
-    return ReorderableListView(
+    final peerTabs = ReorderableListView(
+        shrinkWrap: isDesktop,
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
         physics: NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
-          final selected = model.currentTab == t;
+          final selected = !(isDesktop && _showScreenWall) && model.currentTab == t;
           final color = selected
               ? MyTheme.tabbar(context).selectedTextColor
               : MyTheme.tabbar(context).unSelectedTextColor
@@ -184,9 +235,24 @@ class _PeerTabPageState extends State<PeerTabPage>
                     ),
                   )));
         }).toList());
+    if (!isDesktop) {
+      return peerTabs;
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Flexible(fit: FlexFit.loose, child: peerTabs),
+        _buildScreenWallTab(context),
+      ],
+    );
   }
 
   Widget _createPeersView() {
+    if (isDesktop && _showScreenWall) {
+      return Expanded(
+        child: const ScreenWallView().marginSymmetric(vertical: 12.0),
+      );
+    }
     final model = Provider.of<PeerTabModel>(context);
     Widget child;
     if (model.visibleEnabledOrderedIndexs.isEmpty) {
