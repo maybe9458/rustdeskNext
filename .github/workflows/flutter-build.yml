@@ -249,6 +249,16 @@ jobs:
       - name: Replace engine with rustdesk custom flutter engine
         if: ${{ matrix.job.arch == 'x86_64' }}
         run: |
+          $flutterRoot = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
+          Write-Host "Flutter root: $flutterRoot"
+          if (-not (Test-Path "$flutterRoot\bin\flutter.bat")) {
+            Write-Error "flutter.bat not found under $flutterRoot"
+            exit 1
+          }
+          if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+            Add-Content -Path $env:GITHUB_PATH -Value "$flutterRoot\bin"
+            $env:Path = "$flutterRoot\bin;$env:Path"
+          }
           flutter doctor -v
           flutter precache --windows
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
@@ -965,7 +975,13 @@ jobs:
 
       - name: Install build runtime
         run: |
-          brew install llvm create-dmg
+          if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
+              # macos-26-intel has no Homebrew bottles: `brew install llvm` compiles python, z3 and llvm
+              # from source (hours). Xcode's clang/libclang is enough for bindgen.
+              brew install create-dmg
+          else
+              brew install llvm create-dmg
+          fi
           # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
