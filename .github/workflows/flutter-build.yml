@@ -252,8 +252,21 @@ jobs:
           $flutterRoot = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
           Write-Host "Flutter root: $flutterRoot"
           if (-not (Test-Path "$flutterRoot\bin\flutter.bat")) {
-            Write-Error "flutter.bat not found under $flutterRoot"
-            exit 1
+            Write-Host "flutter-action left no SDK under $flutterRoot, installing it manually"
+            if (Test-Path $flutterRoot) { Get-ChildItem $flutterRoot -Force | Select-Object -First 20 | ForEach-Object { Write-Host $_.FullName } }
+            $zip = Join-Path $env:RUNNER_TEMP "flutter_sdk.zip"
+            $tmp = Join-Path $env:RUNNER_TEMP "flutter_sdk"
+            Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${{ env.FLUTTER_VERSION }}-stable.zip" -OutFile $zip
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            tar -xf $zip -C $tmp
+            if ($LASTEXITCODE -ne 0) { Write-Error "failed to extract the Flutter SDK"; exit 1 }
+            Remove-Item -Recurse -Force $flutterRoot -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path (Split-Path $flutterRoot) | Out-Null
+            Move-Item "$tmp\flutter" $flutterRoot
+            if (-not (Test-Path "$flutterRoot\bin\flutter.bat")) {
+              Write-Error "flutter.bat still not found under $flutterRoot"
+              exit 1
+            }
           }
           if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
             Add-Content -Path $env:GITHUB_PATH -Value "$flutterRoot\bin"
