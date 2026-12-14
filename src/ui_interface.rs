@@ -800,6 +800,9 @@ pub fn current_is_wayland() -> bool {
 
 #[inline]
 pub fn get_new_version() -> String {
+    if let Some(version) = crate::common::get_github_update_version() {
+        return version;
+    }
     SOFTWARE_UPDATE_URL
         .lock()
         .unwrap()

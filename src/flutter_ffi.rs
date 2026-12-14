@@ -2329,6 +2329,21 @@ pub fn cm_switch_back(conn_id: i32) {
 }
 
 pub fn cm_get_config(name: String) -> String {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(payload) = name.strip_prefix("__remote_drop_send__:") {
+        #[derive(serde_derive::Deserialize)]
+        struct RemoteDropSendPayload {
+            #[serde(default)]
+            conn_id: i32,
+            #[serde(default)]
+            paths: Vec<String>,
+        }
+        if let Ok(req) = serde_json::from_str::<RemoteDropSendPayload>(payload) {
+            crate::ui_cm_interface::send_remote_drop_files(req.conn_id, req.paths);
+            return "ok".to_string();
+        }
+        return "".to_string();
+    }
     #[cfg(not(target_os = "ios"))]
     {
         if let Ok(Some(v)) = crate::ipc::get_config(&name) {
@@ -3043,6 +3058,12 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             // never to a session shared with an active remote desktop window.
             if s.ui_handler.ui_session_count() == 1 {
                 s.lc.write().unwrap().enable_screen_wall_preview();
+            }
+            return;
+        }
+        if key == "pause-file-job" {
+            if let Ok(job_id) = value.parse::<i32>() {
+                s.pause_job(job_id);
             }
             return;
         }

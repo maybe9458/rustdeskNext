@@ -3588,6 +3588,17 @@ impl Connection {
                         if let Some(file_action::Union::Send(s)) = fa.union.as_ref() {
                             if JobType::from_proto(s.file_type) == JobType::Printer {
                                 handle_fa = true;
+                            } else {
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if self.authorized && !self.terminal && !self.view_camera {
+                                    if self.file {
+                                        handle_fa = true;
+                                    } else {
+                                        self.send(fs::new_error(s.id, "Permission denied", 0))
+                                            .await;
+                                        return true;
+                                    }
+                                }
                             }
                         } else {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]

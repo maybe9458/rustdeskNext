@@ -811,6 +811,10 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("load_last_job", &[("value", job_json)], &[]);
     }
 
+    fn on_remote_drop_files(&self, files_json: String) {
+        self.push_event("remote_drop_files", &[("files", &files_json)], &[]);
+    }
+
     fn update_folder_files(
         &self,
         id: i32,

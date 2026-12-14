@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
@@ -53,6 +54,71 @@ class ServerModel with ChangeNotifier {
   Timer? cmHiddenTimer;
 
   final _wakelockKey = UniqueKey();
+
+  static const MethodChannel _macDropSenderChannel =
+      MethodChannel('remote_drop_sender');
+  bool _macDropSenderInitialized = false;
+  bool? _lastMacDropSenderEnabled;
+  String? _lastMacDropSenderLabel;
+
+  void _ensureMacDropSender() {
+    if (_macDropSenderInitialized ||
+        !isMacOS ||
+        desktopType != DesktopType.cm ||
+        isTest) {
+      return;
+    }
+    _macDropSenderInitialized = true;
+    _macDropSenderChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onFilesDropped' && call.arguments is List) {
+        final paths = (call.arguments as List)
+            .whereType<String>()
+            .where((p) => p.isNotEmpty)
+            .toList();
+        if (paths.isEmpty) return;
+        int connId = 0;
+        final tabState = tabController.state.value;
+        if (tabState.selected >= 0 &&
+            tabState.selected < tabState.tabs.length) {
+          connId = int.tryParse(tabState.tabs[tabState.selected].key) ?? 0;
+        }
+        await bind.cmGetConfig(
+          name:
+              '__remote_drop_send__:${jsonEncode({'conn_id': connId, 'paths': paths})}',
+        );
+      }
+    });
+  }
+
+  void syncMacDropSender() {
+    if (!isMacOS || desktopType != DesktopType.cm || isTest) return;
+    _ensureMacDropSender();
+    final enabled = _clients.any((c) =>
+        c.authorized &&
+        !c.disconnected &&
+        c.file &&
+        !c.isFileTransfer &&
+        !c.isViewCamera &&
+        !c.isTerminal &&
+        c.portForward.isEmpty);
+    final label = translate('Drop files here to send to controller');
+    if (_lastMacDropSenderEnabled == enabled &&
+        _lastMacDropSenderLabel == label) {
+      return;
+    }
+    _lastMacDropSenderEnabled = enabled;
+    _lastMacDropSenderLabel = label;
+    unawaited(_macDropSenderChannel
+        .invokeMethod('setEnabled', {'enabled': enabled, 'label': label})
+        .catchError(
+            (e) => debugPrint('remote_drop_sender setEnabled failed: $e')));
+  }
+
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    syncMacDropSender();
+  }
 
   bool get isStart => _isStart;
 

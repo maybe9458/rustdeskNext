@@ -123,6 +123,24 @@ class FileModel {
     fileFetcher.tryCompleteEmptyDirsTask(evt['value'], evt['is_local']);
   }
 
+  void Function(List<Map<String, dynamic>> files)? onRemoteDropFiles;
+
+  void receiveRemoteDropFiles(Map<String, dynamic> evt) {
+    final raw = evt['files'];
+    if (raw is! String || raw.isEmpty) return;
+    try {
+      final decoded = json.decode(raw);
+      if (decoded is List) {
+        final items = decoded.whereType<Map<String, dynamic>>().toList();
+        if (items.isNotEmpty) {
+          onRemoteDropFiles?.call(items);
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to parse remote_drop_files: $e');
+    }
+  }
+
   // This method fixes a deadlock that occurred when the previous code directly
   // called jobController.jobError(evt) in the job_error event handler.
   //

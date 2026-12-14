@@ -1421,6 +1421,10 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Close);
     }
 
+    pub fn pause_job(&self, id: i32) {
+        self.send(Data::PauseJob(id));
+    }
+
     pub fn continue_insecure_connection(&self, continue_insecure: bool) {
         let data = if continue_insecure {
             Data::ContinueInsecureConnection
@@ -1715,6 +1719,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn new_message(&self, msg: String);
     fn update_transfer_list(&self);
     fn load_last_job(&self, cnt: i32, job_json: &str, auto_start: bool);
+    fn on_remote_drop_files(&self, _files_json: String) {}
     fn update_folder_files(
         &self,
         id: i32,

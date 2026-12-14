@@ -65,6 +65,7 @@ class MainFlutterWindow: NSWindow {
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)
+        RemoteDropSenderController.shared.attach(registrar: registrar)
 
         RegisterGeneratedPlugins(registry: flutterViewController)
 
@@ -424,5 +425,307 @@ private final class SubWindowDropTargetView: NSView {
             }
         }
         return true
+    }
+}
+
+private final class RemoteDropSenderPillView: NSView {
+    private let labelField = NSTextField(labelWithString: "")
+    private let iconField = NSTextField(labelWithString: "\u{2197}")
+    private var hovered = false {
+        didSet { updateBorder() }
+    }
+    var onHoverChanged: ((Bool) -> Void)?
+    var onFilesDropped: (([String]) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = frameRect.height / 2
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.99, green: 0.99, blue: 1.0, alpha: 0.96).cgColor
+        updateBorder()
+
+        iconField.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        iconField.textColor = NSColor(calibratedRed: 0.18, green: 0.49, blue: 0.96, alpha: 1.0)
+        iconField.translatesAutoresizingMaskIntoConstraints = false
+
+        labelField.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        labelField.textColor = NSColor(calibratedRed: 0.12, green: 0.14, blue: 0.16, alpha: 1.0)
+        labelField.lineBreakMode = .byTruncatingTail
+        labelField.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconField)
+        addSubview(labelField)
+        NSLayoutConstraint.activate([
+            iconField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            iconField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            labelField.leadingAnchor.constraint(equalTo: iconField.trailingAnchor, constant: 8),
+            labelField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            labelField.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+
+        var types: [NSPasteboard.PasteboardType] = [.fileURL]
+        types.append(contentsOf: NSFilePromiseReceiver.readableDraggedTypes.map {
+            NSPasteboard.PasteboardType($0)
+        })
+        registerForDraggedTypes(types)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setLabel(_ text: String) {
+        labelField.stringValue = text
+    }
+
+    private func updateBorder() {
+        layer?.borderWidth = hovered ? 2.5 : 1.5
+        layer?.borderColor = NSColor(
+            calibratedRed: 0.18,
+            green: 0.49,
+            blue: 0.96,
+            alpha: hovered ? 1.0 : 0.78
+        ).cgColor
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        hovered = true
+        onHoverChanged?(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        hovered = false
+        onHoverChanged?(false)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        hovered = false
+        onHoverChanged?(false)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        hovered = false
+        onHoverChanged?(false)
+
+        var urls: [String] = []
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true
+        ]
+        if let fileURLs = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: options
+        ) as? [URL] {
+            for url in fileURLs {
+                urls.append(url.path)
+            }
+        }
+        if !urls.isEmpty {
+            onFilesDropped?(urls)
+            return true
+        }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        let workQueue = OperationQueue()
+        workQueue.qualityOfService = .userInitiated
+        let destDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RustDeskRemoteDrops", isDirectory: true)
+        try? FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        sender.enumerateDraggingItems(
+            options: [],
+            for: self,
+            classes: [NSFilePromiseReceiver.self],
+            searchOptions: [:]
+        ) { draggingItem, _, _ in
+            guard let receiver = draggingItem.item as? NSFilePromiseReceiver else { return }
+            group.enter()
+            receiver.receivePromisedFiles(
+                atDestination: destDir,
+                options: [:],
+                operationQueue: workQueue
+            ) { fileURL, error in
+                if error == nil {
+                    lock.lock()
+                    urls.append(fileURL.path)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            if !urls.isEmpty {
+                self?.onFilesDropped?(urls)
+            }
+        }
+        return true
+    }
+}
+
+private final class RemoteDropSenderController {
+    static let shared = RemoteDropSenderController()
+
+    private let pillWidth: CGFloat = 316
+    private let pillHeight: CGFloat = 46
+    private let pillMargin: CGFloat = 24
+
+    private var channel: FlutterMethodChannel?
+    private var panel: NSPanel?
+    private var pillView: RemoteDropSenderPillView?
+    private var timer: Timer?
+    private var enabled = false
+    private var labelText = "Drop files here to send to controller"
+    private var lastDragChangeCount: Int = 0
+    private var dragActive = false
+    private var hovering = false
+    private var releaseTicks = 0
+
+    private init() {}
+
+    func attach(registrar: FlutterPluginRegistrar) {
+        let ch = FlutterMethodChannel(
+            name: "remote_drop_sender",
+            binaryMessenger: registrar.messenger
+        )
+        ch.setMethodCallHandler { [weak self] call, result in
+            guard let self = self else {
+                result(nil)
+                return
+            }
+            if call.method == "setEnabled" {
+                let args = call.arguments as? [String: Any]
+                let enable = args?["enabled"] as? Bool ?? false
+                if let label = args?["label"] as? String, !label.isEmpty {
+                    self.labelText = label
+                    self.pillView?.setLabel(label)
+                }
+                self.setEnabled(enable)
+                result(true)
+            } else {
+                result(FlutterMethodNotImplemented)
+            }
+        }
+        self.channel = ch
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let existing = panel {
+            return existing
+        }
+        let frame = NSRect(x: 0, y: 0, width: pillWidth, height: pillHeight)
+        let p = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .floating
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.ignoresMouseEvents = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+
+        let view = RemoteDropSenderPillView(frame: frame)
+        view.setLabel(labelText)
+        view.onHoverChanged = { [weak self] isHovering in
+            self?.hovering = isHovering
+        }
+        view.onFilesDropped = { [weak self] paths in
+            guard let self = self else { return }
+            self.hidePanel()
+            self.channel?.invokeMethod("onFilesDropped", arguments: paths)
+        }
+        p.contentView = view
+        self.panel = p
+        self.pillView = view
+        return p
+    }
+
+    private func setEnabled(_ enable: Bool) {
+        enabled = enable
+        if enable {
+            lastDragChangeCount = NSPasteboard(name: .drag).changeCount
+            dragActive = false
+            releaseTicks = 0
+            if timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                    self?.pollDragState()
+                }
+            }
+        } else {
+            timer?.invalidate()
+            timer = nil
+            dragActive = false
+            hovering = false
+            releaseTicks = 0
+            hidePanel()
+        }
+    }
+
+    private func dragPasteboardHasFiles(_ pb: NSPasteboard) -> Bool {
+        guard let types = pb.types else { return false }
+        let fileTypes: Set<NSPasteboard.PasteboardType> = [
+            .fileURL,
+            NSPasteboard.PasteboardType("NSFilenamesPboardType"),
+            NSPasteboard.PasteboardType("public.file-url"),
+        ]
+        return types.contains { fileTypes.contains($0) }
+    }
+
+    private func showPanelBottomRight() {
+        let p = ensurePanel()
+        pillView?.setLabel(labelText)
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+            ?? NSScreen.main
+        if let vf = screen?.visibleFrame {
+            let origin = NSPoint(
+                x: vf.maxX - pillWidth - pillMargin,
+                y: vf.minY + pillMargin
+            )
+            p.setFrameOrigin(origin)
+        }
+        p.orderFrontRegardless()
+    }
+
+    private func hidePanel() {
+        panel?.orderOut(nil)
+    }
+
+    private func pollDragState() {
+        guard enabled else { return }
+        let leftDown = (NSEvent.pressedMouseButtons & 1) != 0
+        let pb = NSPasteboard(name: .drag)
+        let currentCount = pb.changeCount
+        if currentCount != lastDragChangeCount {
+            lastDragChangeCount = currentCount
+            if leftDown && dragPasteboardHasFiles(pb) {
+                dragActive = true
+            }
+        }
+        if leftDown {
+            releaseTicks = 0
+            if dragActive && panel?.isVisible != true {
+                showPanelBottomRight()
+            }
+        } else {
+            dragActive = false
+            if panel?.isVisible == true && !hovering {
+                releaseTicks += 1
+                if releaseTicks >= 3 {
+                    hidePanel()
+                    releaseTicks = 0
+                }
+            }
+        }
     }
 }

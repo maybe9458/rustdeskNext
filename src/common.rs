@@ -93,6 +93,7 @@ pub mod input {
 
 lazy_static::lazy_static! {
     pub static ref SOFTWARE_UPDATE_URL: Arc<Mutex<String>> = Default::default();
+    static ref GITHUB_UPDATE_CANDIDATE: Mutex<Option<GithubUpdateCandidate>> = Mutex::new(None);
     pub static ref DEVICE_ID: Arc<Mutex<String>> = Default::default();
     pub static ref DEVICE_NAME: Arc<Mutex<String>> = Default::default();
     static ref PUBLIC_IPV6_ADDR: Arc<Mutex<(Option<SocketAddr>, Option<Instant>)>> = Default::default();
@@ -1232,18 +1233,167 @@ pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<St
     Ok(display_version.to_owned())
 }
 
-fn clear_software_update_url() {
-    let mut update_url = SOFTWARE_UPDATE_URL.lock().unwrap();
-    *update_url = String::new();
+pub(crate) const GITHUB_UPDATE_OWNER: &str = "maybe9458";
+pub(crate) const GITHUB_UPDATE_REPO: &str = "rustdeskNext";
+const GITHUB_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/maybe9458/rustdeskNext/releases?per_page=10";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GithubUpdateCandidate {
+    pub version: String,
+    pub release_page_url: String,
+    pub download_url: String,
+    #[allow(dead_code)]
+    pub file_name: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
-fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let release_id = release_id_from_update_url(&response_url)?;
-    let latest_release_version = display_version_from_release_id(&release_id)?;
+pub(crate) fn get_github_update_candidate() -> Option<GithubUpdateCandidate> {
+    GITHUB_UPDATE_CANDIDATE.lock().unwrap().clone()
+}
 
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
+pub(crate) fn get_github_update_version() -> Option<String> {
+    GITHUB_UPDATE_CANDIDATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|c| c.version.clone())
+}
+
+fn clear_software_update_url() {
+    *SOFTWARE_UPDATE_URL.lock().unwrap() = String::new();
+    *GITHUB_UPDATE_CANDIDATE.lock().unwrap() = None;
+}
+
+fn parse_github_asset_version(file_name: &str, arch: &str, format: &str) -> Option<String> {
+    let suffix = format!("-{arch}.{format}");
+    let rest = file_name.strip_prefix("rustdesk-")?;
+    let version_raw = rest.strip_suffix(&suffix)?;
+    display_version_from_release_id(version_raw).ok()
+}
+
+fn parse_github_sha256_digest(digest: Option<&str>) -> String {
+    let Some(hex) = digest.and_then(|d| d.trim().strip_prefix("sha256:")) else {
+        return String::new();
+    };
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+fn current_github_update_target() -> (&'static str, &'static str) {
+    #[cfg(target_os = "windows")]
+    let format = {
+        let update_msi =
+            crate::platform::windows::is_msi_installed().unwrap_or(false) && !is_custom_client();
+        if update_msi {
+            "msi"
+        } else {
+            "exe"
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let format = "dmg";
+    #[cfg(target_os = "linux")]
+    let format = "deb";
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let format = "";
+
+    #[cfg(all(target_os = "windows", not(feature = "flutter")))]
+    let arch = "x86";
+    #[cfg(not(all(target_os = "windows", not(feature = "flutter"))))]
+    let arch = std::env::consts::ARCH;
+
+    (arch, format)
+}
+
+fn select_github_update_candidate(
+    bytes: &[u8],
+    arch: &str,
+    format: &str,
+) -> ResultType<Option<GithubUpdateCandidate>> {
+    if format.is_empty() {
+        return Ok(None);
+    }
+
+    #[derive(serde_derive::Deserialize)]
+    struct GithubReleaseAsset {
+        name: String,
+        size: u64,
+        browser_download_url: String,
+        #[serde(default)]
+        digest: Option<String>,
+    }
+
+    #[derive(serde_derive::Deserialize)]
+    struct GithubRelease {
+        #[serde(default)]
+        draft: bool,
+        html_url: String,
+        #[serde(default)]
+        assets: Vec<GithubReleaseAsset>,
+    }
+
+    let releases: Vec<GithubRelease> = serde_json::from_slice(bytes)?;
+    let expected_tag_prefix =
+        format!("https://github.com/{GITHUB_UPDATE_OWNER}/{GITHUB_UPDATE_REPO}/releases/tag/");
+    let expected_dl_prefix =
+        format!("https://github.com/{GITHUB_UPDATE_OWNER}/{GITHUB_UPDATE_REPO}/releases/download/");
+
+    let mut best: Option<GithubUpdateCandidate> = None;
+    for release in releases {
+        if release.draft || !release.html_url.starts_with(&expected_tag_prefix) {
+            continue;
+        }
+        for asset in release.assets {
+            if asset.size == 0 || !asset.browser_download_url.starts_with(&expected_dl_prefix) {
+                continue;
+            }
+            let Some(version) = parse_github_asset_version(&asset.name, arch, format) else {
+                continue;
+            };
+            let sha256 = parse_github_sha256_digest(asset.digest.as_deref());
+            let candidate = GithubUpdateCandidate {
+                version,
+                release_page_url: release.html_url.clone(),
+                download_url: asset.browser_download_url,
+                file_name: asset.name,
+                size: asset.size,
+                sha256,
+            };
+            let is_better = match &best {
+                None => true,
+                Some(prev) => {
+                    let cur_num = get_version_number(&candidate.version);
+                    let prev_num = get_version_number(&prev.version);
+                    cur_num > prev_num
+                        || (cur_num == prev_num
+                            && !candidate.sha256.is_empty()
+                            && prev.sha256.is_empty())
+                }
+            };
+            if is_better {
+                best = Some(candidate);
+            }
+        }
+    }
+    Ok(best)
+}
+
+fn process_github_update_check_response(bytes: Bytes) -> ResultType<()> {
+    let (arch, format) = current_github_update_target();
+    let Some(candidate) = select_github_update_candidate(&bytes, arch, format)? else {
+        clear_software_update_url();
+        return Ok(());
+    };
+
+    if get_version_number(&candidate.version) > get_version_number(crate::VERSION) {
+        let response_url = candidate.release_page_url.clone();
+        *GITHUB_UPDATE_CANDIDATE.lock().unwrap() = Some(candidate);
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url.clone();
         #[cfg(feature = "flutter")]
         {
             let mut m = HashMap::new();
@@ -1253,33 +1403,41 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
                 let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
             }
         }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
     } else {
         clear_software_update_url();
     }
     Ok(())
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+    let url = GITHUB_RELEASES_API_URL.to_owned();
+    let user_agent = format!("rustdeskNext/{}", crate::VERSION);
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
+    let latest_release_response: ResultType<_> = match client
+        .get(&url)
+        .header("User-Agent", &user_agent)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
     {
         Ok(resp) => Ok((tls_type, resp)),
         Err(err) => {
             if is_tls_not_cached && err.is_request() {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
+                match client
+                    .get(&url)
+                    .header("User-Agent", &user_agent)
+                    .header("Accept", "application/vnd.github+json")
+                    .send()
+                    .await
+                {
                     Ok(resp) => Ok((tls_type, resp)),
                     Err(err) => Err(err.into()),
                 }
@@ -1302,7 +1460,7 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
         }
         Err(err) => Err(err),
     };
-    let result = response_bytes.and_then(process_software_update_check_response);
+    let result = response_bytes.and_then(process_github_update_check_response);
     if result.is_err() {
         clear_software_update_url();
     }
@@ -3321,6 +3479,50 @@ mod tests {
         for release_id in ["v1.4.6-rc1", "nightly", "v9223372036854775807.1.1"] {
             assert!(display_version_from_release_id(release_id).is_err());
         }
+    }
+
+    #[test]
+    fn select_github_update_candidate_picks_highest_matching_asset() {
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let payload = format!(
+            r#"[
+              {{
+                "draft": false,
+                "html_url": "https://github.com/maybe9458/rustdeskNext/releases/tag/rustdesknext",
+                "assets": [
+                  {{
+                    "name": "rustdesk-2.0.1-aarch64.dmg",
+                    "size": 1000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.1-aarch64.dmg",
+                    "digest": "sha256:{sha}"
+                  }},
+                  {{
+                    "name": "rustdesk-2.0.2-aarch64.dmg",
+                    "size": 2000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.2-aarch64.dmg",
+                    "digest": "sha256:{sha}"
+                  }},
+                  {{
+                    "name": "rustdesk-2.0.3-x86_64.exe",
+                    "size": 3000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.3-x86_64.exe",
+                    "digest": "sha256:{sha}"
+                  }}
+                ]
+              }}
+            ]"#
+        );
+        let mac = select_github_update_candidate(payload.as_bytes(), "aarch64", "dmg")
+            .unwrap()
+            .expect("mac arm64 candidate");
+        assert_eq!(mac.version, "2.0.2");
+        assert_eq!(mac.size, 2000);
+        assert_eq!(mac.sha256, sha);
+
+        let win = select_github_update_candidate(payload.as_bytes(), "x86_64", "exe")
+            .unwrap()
+            .expect("win x64 candidate");
+        assert_eq!(win.version, "2.0.3");
     }
 
     #[test]

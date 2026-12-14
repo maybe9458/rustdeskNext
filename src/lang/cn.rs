@@ -850,5 +850,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Up to 6 devices", "最多添加 6 台设备"),
         ("Drop files to send to remote desktop", "松开鼠标，将文件发送到远程桌面"),
         ("Sent to remote desktop", "已发送到远程桌面"),
+        ("Pause", "暂停"),
+        ("Drop files here to send to controller", "把文件拖到这儿，即可发送给主控端"),
+        ("Saved to desktop", "已保存到桌面"),
     ].iter().cloned().collect();
 }

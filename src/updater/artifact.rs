@@ -1,5 +1,8 @@
 use crate::{
-    common::{display_version_from_release_id, release_id_from_update_url},
+    common::{
+        display_version_from_release_id, get_github_update_candidate, release_id_from_update_url,
+        GITHUB_UPDATE_OWNER, GITHUB_UPDATE_REPO,
+    },
     hbbs_http::create_http_client_with_url_strict,
     update_metadata::{UpdateArtifactQuery, UpdateMetadataRequirements, VerifiedUpdateArtifact},
 };
@@ -104,6 +107,24 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     update_url: &str,
     query: &UpdateArtifactQuery<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    if let Some(candidate) = get_github_update_candidate() {
+        if candidate.release_page_url == update_url {
+            if candidate.sha256.len() != 64 || candidate.size == 0 {
+                bail!("GitHub release asset is missing a valid SHA-256 digest");
+            }
+            if get_update_download_file_from_url(&candidate.download_url).is_none() {
+                bail!("GitHub release asset download URL is not allowed");
+            }
+            return Ok(VerifiedUpdateArtifact {
+                version: candidate.version,
+                url: candidate.download_url,
+                #[cfg(target_os = "macos")]
+                file_name: candidate.file_name,
+                size: candidate.size,
+                sha256: candidate.sha256,
+            });
+        }
+    }
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
     let expected_artifact_url_prefix =
@@ -177,8 +198,9 @@ pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
     let tag = segments.next()?;
     let filename = segments.next()?;
 
-    if owner != "rustdesk"
-        || repo != "rustdesk"
+    let allowed_repo = (owner == "rustdesk" && repo == "rustdesk")
+        || (owner == GITHUB_UPDATE_OWNER && repo == GITHUB_UPDATE_REPO);
+    if !allowed_repo
         || releases != "releases"
         || download != "download"
         || tag.is_empty()
@@ -221,6 +243,15 @@ mod tests {
         assert_eq!(
             file.file_name().and_then(|name| name.to_str()),
             Some("rustdesk-1.4.0-x86_64.dmg")
+        );
+
+        let next_file = get_update_download_file_from_url(
+            "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.2-aarch64.dmg",
+        )
+        .expect("valid rustdeskNext GitHub release asset URL");
+        assert_eq!(
+            next_file.file_name().and_then(|name| name.to_str()),
+            Some("rustdesk-2.0.2-aarch64.dmg")
         );
     }
 

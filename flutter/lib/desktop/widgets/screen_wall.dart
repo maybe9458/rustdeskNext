@@ -344,7 +344,9 @@ class _WallTileSession extends ChangeNotifier {
           rgba,
           videoWidth,
           videoHeight,
-          ui.PixelFormat.rgba8888,
+          isWeb | isWindows | isLinux
+              ? ui.PixelFormat.rgba8888
+              : ui.PixelFormat.bgra8888,
         );
         platformFFI.nextRgba(sid, display);
         if (_generation != gen || _disposed) {

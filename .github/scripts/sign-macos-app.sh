@@ -6,9 +6,13 @@ app_path=$1
 identity=$2
 entitlements=$3
 
-sign_args=(--force --options runtime --sign "$identity")
-if [[ "$identity" != "-" ]]; then
-  sign_args+=(--timestamp)
+if [[ "$identity" == "Apple Development:"* ]]; then
+  sign_args=(--force --timestamp --sign "$identity")
+else
+  sign_args=(--force --options runtime --sign "$identity")
+  if [[ "$identity" != "-" ]]; then
+    sign_args+=(--timestamp)
+  fi
 fi
 
 frameworks_path="$app_path/Contents/Frameworks"

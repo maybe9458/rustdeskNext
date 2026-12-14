@@ -389,6 +389,8 @@ class FfiModel with ChangeNotifier {
         parent.target?.fileModel.jobController.loadLastJob(evt);
       } else if (name == 'update_folder_files') {
         parent.target?.fileModel.jobController.updateFolderFiles(evt);
+      } else if (name == 'remote_drop_files') {
+        parent.target?.fileModel.receiveRemoteDropFiles(evt);
       } else if (name == 'add_connection') {
         parent.target?.serverModel.addConnection(evt);
       } else if (name == 'on_client_remove') {

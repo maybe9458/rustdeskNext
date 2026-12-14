@@ -4726,6 +4726,7 @@ pub enum Data {
     NewRDP,
     SetConfirmOverrideFile((i32, i32, bool, bool, bool)),
     AddJob((i32, JobType, String, String, i32, bool, bool)),
+    PauseJob(i32),
     ResumeJob((i32, bool)),
     RecordScreen(bool),
     ElevateDirect,

@@ -844,6 +844,25 @@ impl TransferJob {
         }
     }
 
+    pub fn pause_for_resume(&mut self) {
+        self.is_last_job = true;
+        self.is_resume = true;
+        self.data_stream = None;
+        if let Some(download) = self.download.as_mut() {
+            download.confirmation = None;
+        }
+        self.file_confirmed = false;
+        self.file_skipped = false;
+        self.file_is_waiting = false;
+        self.transferred = 0;
+        self.finished_size = self
+            .files
+            .iter()
+            .take(self.file_num.max(0) as usize)
+            .map(|file| file.size)
+            .sum();
+    }
+
     pub async fn write(&mut self, block: FileTransferBlock) -> ResultType<()> {
         if self.is_download() {
             return self.write_download(block).await;
@@ -1943,5 +1962,44 @@ mod tests {
         // Cameras and phones name their photos IMG_0001.JPG.
         assert!(is_compressed_file("IMG_0001.JPG"));
         assert!(is_compressed_file("Backup.ZIP"));
+    }
+
+    #[test]
+    fn pause_for_resume_resets_current_file_progress_without_losing_completed_files() {
+        let mut job = TransferJob::new_write(
+            1,
+            JobType::Generic,
+            ":desktop:folder".to_string(),
+            DataSource::FilePath(PathBuf::from("/tmp/folder")),
+            1,
+            true,
+            false,
+            true,
+        );
+        job.files = vec![
+            FileEntry {
+                name: "a.bin".to_string(),
+                size: 100,
+                ..Default::default()
+            },
+            FileEntry {
+                name: "b.bin".to_string(),
+                size: 200,
+                ..Default::default()
+            },
+        ];
+        job.finished_size = 160;
+        job.transferred = 60;
+        job.file_confirmed = true;
+        job.file_is_waiting = true;
+
+        job.pause_for_resume();
+
+        assert!(job.is_last_job);
+        assert!(job.is_resume);
+        assert!(!job.file_confirmed);
+        assert!(!job.file_is_waiting);
+        assert_eq!(job.transferred, 0);
+        assert_eq!(job.finished_size, 100);
     }
 }

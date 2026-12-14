@@ -21,7 +21,7 @@ pub(crate) fn apply() {
     if let Ok(mut defaults) = DEFAULT_LOCAL_SETTINGS.write() {
         defaults
             .entry(OPTION_ENABLE_CHECK_UPDATE.to_owned())
-            .or_insert_with(|| "N".to_owned());
+            .or_insert_with(|| "Y".to_owned());
         defaults
             .entry(OPTION_ENABLE_UDP_PUNCH.to_owned())
             .or_insert_with(|| "Y".to_owned());

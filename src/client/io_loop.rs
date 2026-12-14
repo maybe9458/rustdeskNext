@@ -858,6 +858,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
                 if is_remote {
                     log::debug!("New job {}, write to {} from remote {}", id, to, path);
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    let is_desktop_drop =
+                        to.starts_with(crate::ui_cm_interface::DESKTOP_DROP_PREFIX);
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    let is_desktop_drop = false;
                     let to = match r#type {
                         fs::JobType::Generic => {
                             if let Err(err) = fs::download::validate_download_name(
@@ -867,13 +872,27 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handle_job_status(id, -1, Some(err.to_string()));
                                 return true;
                             }
-                            fs::DataSource::FilePath(PathBuf::from(&to))
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            let target_path = if is_desktop_drop {
+                                match crate::ui_cm_interface::resolve_desktop_drop_path(&to) {
+                                    Ok(p) => p,
+                                    Err(err) => {
+                                        self.handle_job_status(id, -1, Some(err.to_string()));
+                                        return true;
+                                    }
+                                }
+                            } else {
+                                PathBuf::from(&to)
+                            };
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
+                            let target_path = PathBuf::from(&to);
+                            fs::DataSource::FilePath(target_path)
                         }
                         fs::JobType::Printer => {
                             fs::DataSource::MemoryCursor(std::io::Cursor::new(Vec::new()))
                         }
                     };
-                    self.write_jobs.push(fs::TransferJob::new_write(
+                    let mut job = fs::TransferJob::new_write(
                         id,
                         r#type,
                         path.clone(),
@@ -882,7 +901,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         include_hidden,
                         is_remote,
                         od,
-                    ));
+                    );
+                    if is_desktop_drop {
+                        job.is_resume = true;
+                    }
+                    self.write_jobs.push(job);
                     allow_err!(
                         peer.send(&fs::new_send(id, r#type, path, file_num, include_hidden))
                             .await
@@ -928,7 +951,13 @@ impl<T: InvokeUiSession> Remote<T> {
                         Err(err) => {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
-                        Ok(job) => {
+                        Ok(mut job) => {
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            if to.starts_with(crate::ui_cm_interface::DESKTOP_DROP_PREFIX) {
+                                // Allow desktop drag-drop uploads to resume from leftover
+                                // .download/.digest files after a pause or disconnect.
+                                job.is_resume = true;
+                            }
                             log::debug!(
                                 "New job {}, read {} to remote {}, {} files",
                                 id,
@@ -1047,6 +1076,21 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
             }
+            Data::PauseJob(id) => {
+                if let Some(job) = get_job(id, &mut self.read_jobs) {
+                    job.pause_for_resume();
+                } else if let Some(job) = get_job(id, &mut self.write_jobs) {
+                    job.pause_for_resume();
+                    let mut msg_out = Message::new();
+                    let mut file_action = FileAction::new();
+                    file_action.set_cancel(FileTransferCancel {
+                        id,
+                        ..Default::default()
+                    });
+                    msg_out.set_file_action(file_action);
+                    allow_err!(peer.send(&msg_out).await);
+                }
+            }
             Data::ResumeJob((id, is_remote)) => {
                 if is_remote {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
@@ -1070,6 +1114,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 job.is_last_job = false;
                                 job.is_resume = true;
                                 job.set_finished_size_on_resume();
+                                self.timer = crate::rustdesk_interval(time::interval(MILLI1));
                                 #[cfg(not(windows))]
                                 let files = job.files().clone();
                                 #[cfg(windows)]
@@ -1417,6 +1462,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let elapsed = self.last_update_jobs_status.0.elapsed().as_millis() as i32;
         if elapsed >= 1000 {
             for job in self.read_jobs.iter() {
+                if job.is_last_job {
+                    continue;
+                }
                 Self::update_job_status(
                     job,
                     elapsed,
@@ -1425,6 +1473,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             for job in self.write_jobs.iter() {
+                if job.is_last_job {
+                    continue;
+                }
                 Self::update_job_status(
                     job,
                     elapsed,
@@ -1975,10 +2026,23 @@ impl<T: InvokeUiSession> Remote<T> {
                             // the error handling until after the borrow scope ends.
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
+                                if job.is_last_job {
+                                    return true;
+                                }
                                 log::info!("job set_files: {:?}", entries);
-                                if let Err(err) = job.set_files(entries) {
-                                    set_files_err = Some(err.to_string());
-                                } else {
+                                let same_resume_files = job.is_resume
+                                    && !job.files().is_empty()
+                                    && entries.len() == job.files().len()
+                                    && entries
+                                        .iter()
+                                        .zip(job.files().iter())
+                                        .all(|(a, b)| a.name == b.name);
+                                if !same_resume_files {
+                                    if let Err(err) = job.set_files(entries) {
+                                        set_files_err = Some(err.to_string());
+                                    }
+                                }
+                                if set_files_err.is_none() {
                                     job.set_finished_size_on_resume();
                                     self.handler.update_folder_files(
                                         fd.id,
@@ -2012,6 +2076,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         Some(file_response::Union::Digest(digest)) => {
                             if digest.is_upload {
                                 if let Some(job) = fs::get_job(digest.id, &mut self.read_jobs) {
+                                    if job.is_last_job {
+                                        return true;
+                                    }
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
                                         if let fs::DataSource::FilePath(p) = &job.data_source {
                                             let read_path =
@@ -2055,6 +2122,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             } else {
                                 if let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) {
+                                    if job.is_last_job {
+                                        return true;
+                                    }
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
                                         if let fs::DataSource::FilePath(p) = &job.data_source {
                                             let write_path =
@@ -2165,6 +2235,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             let id = block.id;
                             let mut write_error = None;
                             if let Some(job) = fs::get_job(block.id, &mut self.write_jobs) {
+                                if job.is_last_job {
+                                    return true;
+                                }
                                 let result = job.write(block).await;
                                 if job.r#type == fs::JobType::Generic {
                                     write_error = result.err().map(|err| err.to_string());
@@ -2177,6 +2250,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
+                            if fs::get_job(d.id, &mut self.write_jobs)
+                                .map(|j| j.is_last_job)
+                                .unwrap_or(false)
+                            {
+                                return true;
+                            }
                             let mut err: Option<String> = None;
                             let mut job_type = fs::JobType::Generic;
                             let mut printer_data = None;
@@ -2239,6 +2318,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Error(e)) => {
+                            if fs::get_job(e.id, &mut self.write_jobs)
+                                .map(|j| j.is_last_job)
+                                .unwrap_or(false)
+                            {
+                                return true;
+                            }
                             #[cfg(target_os = "android")]
                             if let Some(job) = fs::get_job(e.id, &mut self.write_jobs) {
                                 if let Err(error) = job.cancel_document().await {
@@ -2275,6 +2360,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(misc::Union::ChatMessage(c)) => {
                         self.handler.new_message(c.text);
+                    }
+                    Some(misc::Union::RemoteDropFiles(files_json)) => {
+                        self.handler.ui_handler.on_remote_drop_files(files_json);
                     }
                     Some(misc::Union::PermissionInfo(p)) => {
                         log::info!("Change permission {:?} -> {}", p.permission, p.enabled);

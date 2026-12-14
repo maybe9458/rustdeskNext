@@ -314,6 +314,16 @@ class _RemotePageState extends State<RemotePage>
         tabState.tabs[selected].key == widget.id;
   }
 
+  bool _canAcceptDrop() {
+    final controller = widget.tabController;
+    if (controller == null) return true;
+    final tabState = controller.state.value;
+    final selected = tabState.selected;
+    return selected >= 0 &&
+        selected < tabState.tabs.length &&
+        identical(tabState.tabs[selected].page, widget);
+  }
+
   // Every Windows requestFocus() must pass this, or a blocking dialog or an
   // inactive tab could hand remote input to this page.
   bool get _windowsCanFocusRemoteInput =>
@@ -828,6 +838,7 @@ class _RemotePageState extends State<RemotePage>
       backgroundColor: Theme.of(context).colorScheme.background,
       body: RemoteDropOverlay(
         ffi: _ffi,
+        canAcceptDrop: _canAcceptDrop,
         child: Obx(() {
           final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
               _ffi.ffiModel.waitForFirstImage.isFalse;

@@ -39,11 +39,13 @@ String? buildDesktopDropTargetPath(String localPath, {String? suggestedName}) {
 class RemoteDropOverlay extends StatefulWidget {
   final FFI ffi;
   final Widget child;
+  final bool Function()? canAcceptDrop;
 
   const RemoteDropOverlay({
     Key? key,
     required this.ffi,
     required this.child,
+    this.canAcceptDrop,
   }) : super(key: key);
 
   @override
@@ -62,13 +64,17 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
   void initState() {
     super.initState();
     if (isDesktop) {
-      _jobSub =
-          widget.ffi.fileModel.jobController.jobTable.listen((_) => _onJobsUpdated());
+      _jobSub = widget.ffi.fileModel.jobController.jobTable
+          .listen((_) => _onJobsUpdated());
+      widget.ffi.fileModel.onRemoteDropFiles = _handleRemoteDropFiles;
     }
   }
 
   @override
   void dispose() {
+    if (widget.ffi.fileModel.onRemoteDropFiles == _handleRemoteDropFiles) {
+      widget.ffi.fileModel.onRemoteDropFiles = null;
+    }
     _autoHideTimer?.cancel();
     _jobSub?.cancel();
     if (_evtLoopStarted) {
@@ -81,10 +87,12 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
     if (!mounted || !_cardVisible || _trackedJobIds.isEmpty) return;
     final jobs = _currentTrackedJobs();
     if (jobs.isEmpty) return;
-    final anyRunning = jobs.any(
-        (j) => j.state == JobState.inProgress || j.state == JobState.none);
+    final anyActive = jobs.any((j) =>
+        j.state == JobState.inProgress ||
+        j.state == JobState.none ||
+        j.state == JobState.paused);
     final anyError = jobs.any((j) => j.state == JobState.error);
-    if (anyRunning || anyError) {
+    if (anyActive || anyError) {
       _autoHideTimer?.cancel();
       _autoHideTimer = null;
       return;
@@ -109,9 +117,14 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
     ];
   }
 
+  bool get _isDropActive => widget.canAcceptDrop?.call() ?? true;
+
   Future<void> _handleDropDone(DropDoneDetails details) async {
     if (!mounted) return;
-    setState(() => _dragging = false);
+    if (_dragging) {
+      setState(() => _dragging = false);
+    }
+    if (!_isDropActive) return;
     if (details.files.isEmpty) return;
 
     final ffi = widget.ffi;
@@ -186,6 +199,73 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
     }
   }
 
+  Future<void> _handleRemoteDropFiles(List<Map<String, dynamic>> items) async {
+    if (!mounted || items.isEmpty) return;
+    final ffi = widget.ffi;
+    if (!ffi.ffiModel.pi.isSet.value) return;
+    if (ffi.ffiModel.permissions['file'] == false) {
+      showToast(translate('No permission of file transfer'));
+      return;
+    }
+
+    final pending = <(Entry, String)>[];
+    for (final item in items) {
+      final remotePath = (item['path'] as String? ?? '').trim();
+      final suggestedName = (item['name'] as String? ?? '').trim();
+      final target =
+          buildDesktopDropTargetPath(remotePath, suggestedName: suggestedName);
+      if (remotePath.isEmpty || target == null) continue;
+      final isDir = item['is_dir'] == true;
+      final rawSize = item['size'];
+      final size = rawSize is num ? rawSize.toInt() : 0;
+      final entry = Entry()
+        ..entryType = isDir ? 1 : 4
+        ..path = remotePath
+        ..name = target.substring(kDesktopDropPrefix.length)
+        ..size = size;
+      pending.add((entry, target));
+    }
+    if (pending.isEmpty) return;
+
+    if (!_evtLoopStarted) {
+      _evtLoopStarted = true;
+      await ffi.fileModel.evtLoop.onReady();
+    }
+
+    final jobController = ffi.fileModel.jobController;
+    final batchIds = <int>[];
+    final recvList = <(Entry, String, int)>[];
+    for (final (entry, target) in pending) {
+      final jobId = jobController.addTransferJob(entry, true);
+      batchIds.add(jobId);
+      recvList.add((entry, target, jobId));
+    }
+    jobController.registerTransferConflictBatch(batchIds);
+
+    _autoHideTimer?.cancel();
+    _autoHideTimer = null;
+    setState(() {
+      if (!_cardVisible) {
+        _trackedJobIds.clear();
+      }
+      _trackedJobIds.addAll(batchIds);
+      _cardVisible = true;
+    });
+
+    for (final (entry, target, jobId) in recvList) {
+      bind.sessionSendFiles(
+        sessionId: ffi.sessionId,
+        actId: jobId,
+        path: entry.path,
+        to: target,
+        fileNum: 0,
+        includeHidden: true,
+        isRemote: true,
+        isDir: entry.isDirectory,
+      );
+    }
+  }
+
   void _dismissCard() {
     _autoHideTimer?.cancel();
     _autoHideTimer = null;
@@ -241,8 +321,14 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
         final jobs = _currentTrackedJobs();
         if (jobs.isEmpty) return const SizedBox.shrink();
         final allDone = jobs.every((j) => j.state == JobState.done);
+        final allDownload = jobs.every((j) => j.isRemoteToLocal);
+        final allUpload = jobs.every((j) => !j.isRemoteToLocal);
         final headerText = allDone
-            ? translate('Sent to remote desktop')
+            ? (allDownload
+                ? translate('Saved to desktop')
+                : (allUpload
+                    ? translate('Sent to remote desktop')
+                    : translate('Finished')))
             : translate('Transfer file');
         final surface = Theme.of(context).cardColor;
         return Material(
@@ -267,7 +353,9 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
                     Icon(
                       allDone
                           ? Icons.check_circle_outline
-                          : Icons.file_upload_outlined,
+                          : (allDownload
+                              ? Icons.file_download_outlined
+                              : Icons.file_upload_outlined),
                       size: 16,
                       color: allDone
                           ? Colors.green
@@ -312,14 +400,41 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
     );
   }
 
+  void _pauseJob(JobProgress job) {
+    job.state = JobState.paused;
+    job.speed = 0;
+    widget.ffi.fileModel.jobController.jobTable.refresh();
+    unawaited(bind.sessionSetCommon(
+      sessionId: widget.ffi.sessionId,
+      key: 'pause-file-job',
+      value: job.id.toString(),
+    ));
+  }
+
+  void _resumeJob(JobProgress job) {
+    widget.ffi.fileModel.jobController.resumeJob(job.id);
+  }
+
+  void _cancelJob(JobProgress job) {
+    job.state = JobState.done;
+    job.err = 'cancel';
+    job.speed = 0;
+    widget.ffi.fileModel.jobController.jobTable.refresh();
+    unawaited(widget.ffi.fileModel.jobController.cancelJob(job.id));
+  }
+
   Widget _buildJobRow(BuildContext context, JobProgress job) {
     final running =
         job.state == JobState.inProgress || job.state == JobState.none;
-    final progress =
-        job.totalSize > 0 ? job.percent.clamp(0.0, 1.0) : (running ? null : 1.0);
+    final paused = job.state == JobState.paused;
+    final progress = job.totalSize > 0
+        ? job.percent.clamp(0.0, 1.0)
+        : (running ? null : (paused ? 0.0 : 1.0));
     String subtitle;
     if (job.state == JobState.error) {
       subtitle = job.err.isNotEmpty ? translate(job.err) : translate('Error');
+    } else if (paused) {
+      subtitle = '${job.percentText} · ${translate('Paused')}';
     } else if (job.state == JobState.done) {
       subtitle = job.display();
     } else if (job.speed > 0) {
@@ -353,8 +468,34 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
             if (running) ...[
               const SizedBox(width: 4),
               InkWell(
-                onTap: () =>
-                    unawaited(widget.ffi.fileModel.jobController.cancelJob(job.id)),
+                onTap: () => _pauseJob(job),
+                borderRadius: BorderRadius.circular(4),
+                child: Tooltip(
+                  message: translate('Pause'),
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.pause_circle_outline, size: 15),
+                  ),
+                ),
+              ),
+            ] else if (paused) ...[
+              const SizedBox(width: 4),
+              InkWell(
+                onTap: () => _resumeJob(job),
+                borderRadius: BorderRadius.circular(4),
+                child: Tooltip(
+                  message: translate('Resume'),
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.play_circle_outline, size: 15),
+                  ),
+                ),
+              ),
+            ],
+            if (running || paused) ...[
+              const SizedBox(width: 2),
+              InkWell(
+                onTap: () => _cancelJob(job),
                 borderRadius: BorderRadius.circular(4),
                 child: Tooltip(
                   message: translate('Cancel'),
@@ -375,7 +516,9 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
             value: progress,
             color: job.state == JobState.error
                 ? Colors.redAccent
-                : (job.state == JobState.done ? Colors.green : null),
+                : (job.state == JobState.done
+                    ? Colors.green
+                    : (paused ? Colors.amber : null)),
           ),
         ),
       ],
@@ -389,7 +532,7 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
     }
     return DropTarget(
       onDragEntered: (_) {
-        if (!_dragging && widget.ffi.ffiModel.pi.isSet.value) {
+        if (_isDropActive && !_dragging && widget.ffi.ffiModel.pi.isSet.value) {
           setState(() => _dragging = true);
         }
       },

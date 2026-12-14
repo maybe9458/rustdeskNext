@@ -94,7 +94,7 @@ fn resolve_desktop_drop_path_in_dir(raw: &str, base_dir: &std::path::Path) -> Re
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn resolve_desktop_drop_path(raw: &str) -> ResultType<PathBuf> {
+pub(crate) fn resolve_desktop_drop_path(raw: &str) -> ResultType<PathBuf> {
     if !raw.starts_with(DESKTOP_DROP_PREFIX) {
         return Ok(PathBuf::from(raw));
     }
@@ -316,6 +316,8 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             .unwrap()
             .retain(|_, c| !(c.disconnected && c.peer_id == client.peer_id));
         CLIENTS.write().unwrap().insert(id, client.clone());
+        #[cfg(target_os = "windows")]
+        sync_win_drop_sender();
         self.ui_handler.add_connection(&client);
     }
 
@@ -362,6 +364,8 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             }
         }
 
+        #[cfg(target_os = "windows")]
+        sync_win_drop_sender();
         self.ui_handler.remove_connection(id, close);
     }
 
@@ -418,6 +422,8 @@ pub fn authorize(id: i32) {
         client.authorized = true;
         allow_err!(client.tx.send(Data::Authorize));
     };
+    #[cfg(target_os = "windows")]
+    sync_win_drop_sender();
 }
 
 #[inline]
@@ -440,6 +446,100 @@ pub fn close_window(id: i32) {
 #[inline]
 pub fn remove(id: i32) {
     CLIENTS.write().unwrap().remove(&id);
+    #[cfg(target_os = "windows")]
+    sync_win_drop_sender();
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn is_remote_drop_recipient(client: &Client) -> bool {
+    client.authorized
+        && !client.disconnected
+        && client.file
+        && !client.is_file_transfer
+        && !client.is_view_camera
+        && !client.is_terminal
+        && client.port_forward.is_empty()
+}
+
+#[cfg(target_os = "windows")]
+fn sync_win_drop_sender() {
+    let one_way =
+        crate::get_builtin_option(base::config::keys::OPTION_ONE_WAY_FILE_TRANSFER) == "Y";
+    let enabled = !one_way
+        && CLIENTS
+            .read()
+            .unwrap()
+            .values()
+            .any(is_remote_drop_recipient);
+    crate::platform::win_drop_sender::set_enabled(enabled);
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn send_remote_drop_files(conn_id: i32, paths: Vec<String>) {
+    if paths.is_empty()
+        || crate::get_builtin_option(base::config::keys::OPTION_ONE_WAY_FILE_TRANSFER) == "Y"
+    {
+        return;
+    }
+    let tx = {
+        let clients = CLIENTS.read().unwrap();
+        let target = if conn_id > 0 {
+            clients.get(&conn_id).filter(|c| is_remote_drop_recipient(c))
+        } else {
+            clients
+                .values()
+                .filter(|c| is_remote_drop_recipient(c))
+                .max_by_key(|c| c.id)
+        };
+        target.map(|c| c.tx.clone())
+    };
+    let Some(tx) = tx else {
+        return;
+    };
+
+    #[derive(Serialize)]
+    struct RemoteDropFileItem {
+        path: String,
+        name: String,
+        size: u64,
+        is_dir: bool,
+    }
+
+    let mut items = Vec::with_capacity(paths.len());
+    for raw_path in paths {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = std::path::Path::new(trimmed);
+        let Ok(meta) = std::fs::metadata(p) else {
+            continue;
+        };
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        let is_dir = meta.is_dir();
+        items.push(RemoteDropFileItem {
+            path: trimmed.to_string(),
+            name: name.to_string(),
+            size: if is_dir { 0 } else { meta.len() },
+            is_dir,
+        });
+    }
+    if items.is_empty() {
+        return;
+    }
+    let Ok(payload) = serde_json::to_string(&items) else {
+        return;
+    };
+    let mut msg = Message::new();
+    let mut misc = Misc::new();
+    misc.set_remote_drop_files(payload);
+    msg.set_misc(misc);
+    send_raw(msg, &tx);
 }
 
 // server mode send chat to peer
@@ -472,9 +572,14 @@ pub fn switch_permission(id: i32, name: String, enabled: bool) {
         );
         return;
     }
-    if let Some(client) = CLIENTS.read().unwrap().get(&id) {
+    if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
+        if name == "file" {
+            client.file = enabled;
+        }
         allow_err!(client.tx.send(Data::SwitchPermission { name, enabled }));
     };
+    #[cfg(target_os = "windows")]
+    sync_win_drop_sender();
 }
 
 #[inline]
@@ -1170,6 +1275,9 @@ async fn handle_fs(
             }
             job.total_size = total_size;
             job.conn_id = conn_id;
+            // Drop any paused write job with the same id so its .download file handle
+            // is flushed and unlocked before resume reopens it, while keeping partial files.
+            let _ = fs::remove_job(id, write_jobs);
             write_jobs.push(job);
         }
         ipc::FS::CancelWrite { id } => {

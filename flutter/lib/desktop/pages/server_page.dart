@@ -787,6 +787,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           setState(() {
                             client.file = enabled;
                           });
+                          gFFI.serverModel.syncMacDropSender();
                         },
                         translate('Enable file copy and paste'),
                         canModify: canModifyPermission,
