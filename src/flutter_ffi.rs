@@ -3039,7 +3039,11 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             return;
         }
         if key == "screen-wall-preview" && value == "Y" {
-            s.lc.write().unwrap().enable_screen_wall_preview();
+            // Only apply preview overrides to standalone Screen Wall sessions,
+            // never to a session shared with an active remote desktop window.
+            if s.ui_handler.ui_session_count() == 1 {
+                s.lc.write().unwrap().enable_screen_wall_preview();
+            }
             return;
         }
     }

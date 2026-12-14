@@ -2880,6 +2880,11 @@ impl LoginConfigHandler {
         self.apply_screen_wall_preview_overrides();
     }
 
+    #[cfg(feature = "flutter")]
+    pub fn is_screen_wall_preview(&self) -> bool {
+        self.screen_wall_preview
+    }
+
     /// Toggle an option in the handler.
     ///
     /// # Arguments
@@ -3007,17 +3012,17 @@ impl LoginConfigHandler {
             }
             .into();
         } else {
-            let is_set = self
+            let is_set = config
                 .options
                 .get(&name)
                 .map(|o| !o.is_empty())
                 .unwrap_or(false);
             if is_set {
-                self.config.options.remove(&name);
+                config.options.remove(&name);
             } else {
-                self.config.options.insert(name, "Y".to_owned());
+                config.options.insert(name, "Y".to_owned());
             }
-            self.config.store(&self.id);
+            self.save_config(config);
             return None;
         }
 

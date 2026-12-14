@@ -21,11 +21,10 @@ void main() {
     expect(addScreenWallPeerId(['1'], ' 1 '), ['1']);
   });
 
-  test('screenWallGridColumns picks balanced grid columns', () {
-    expect(screenWallGridColumns(1, 900), 1);
-    expect(screenWallGridColumns(2, 900), 2);
-    expect(screenWallGridColumns(4, 900), 2);
-    expect(screenWallGridColumns(6, 900), 3);
-    expect(screenWallGridColumns(6, 600), 2);
+  test('screenWallGridColumns uses fixed 3 columns for 6-slot wall', () {
+    expect(screenWallGridColumns(0, 900), 3);
+    expect(screenWallGridColumns(1, 900), 3);
+    expect(screenWallGridColumns(4, 900), 3);
+    expect(screenWallGridColumns(6, 600), 3);
   });
 }

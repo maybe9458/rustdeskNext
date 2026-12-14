@@ -54,9 +54,7 @@ List<String> addScreenWallPeerId(List<String> current, String peerId,
 }
 
 int screenWallGridColumns(int count, double maxWidth) {
-  if (count <= 1) return 1;
-  if (count <= 4) return 2;
-  return maxWidth >= 720 ? 3 : 2;
+  return 3;
 }
 
 enum _WallTileStatus {
@@ -938,71 +936,91 @@ class _ScreenWallViewState extends State<ScreenWallView> {
           ),
         ),
         Expanded(
-          child: _tiles.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.grid_view_rounded,
-                        size: 48,
-                        color: Theme.of(context).hintColor.withOpacity(0.5),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        translate('Up to 6 devices'),
-                        style: TextStyle(color: Theme.of(context).hintColor),
-                      ),
-                      const SizedBox(height: 12),
-                      ElevatedButton.icon(
-                        onPressed: _showAddDevicesDialog,
-                        icon: const Icon(Icons.add, size: 18),
-                        label: Text(translate('Add device')),
-                      ),
-                    ],
+          child: Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final cols = screenWallGridColumns(
+                  kScreenWallMaxDevices,
+                  constraints.maxWidth,
+                );
+                final rows = (kScreenWallMaxDevices / cols).ceil();
+                const spacing = 8.0;
+                final tileWidth =
+                    (constraints.maxWidth - spacing * (cols - 1)) / cols;
+                final tileHeight =
+                    (constraints.maxHeight - spacing * (rows - 1)) / rows;
+                final aspect = (tileWidth > 0 && tileHeight > 0)
+                    ? (tileWidth / tileHeight).clamp(0.8, 2.2)
+                    : 16 / 10;
+                return GridView.builder(
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    crossAxisSpacing: spacing,
+                    mainAxisSpacing: spacing,
+                    childAspectRatio: aspect,
                   ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final cols = screenWallGridColumns(
-                        _tiles.length,
-                        constraints.maxWidth,
-                      );
-                      final rows = (_tiles.length / cols).ceil();
-                      const spacing = 8.0;
-                      final tileWidth =
-                          (constraints.maxWidth - spacing * (cols - 1)) / cols;
-                      final tileHeight =
-                          (constraints.maxHeight - spacing * (rows - 1)) / rows;
-                      final aspect = (tileWidth > 0 && tileHeight > 0)
-                          ? (tileWidth / tileHeight).clamp(1.1, 2.2)
-                          : 16 / 10;
-                      return GridView.builder(
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: cols,
-                          crossAxisSpacing: spacing,
-                          mainAxisSpacing: spacing,
-                          childAspectRatio: aspect,
-                        ),
-                        itemCount: _tiles.length,
-                        itemBuilder: (_, index) {
-                          final tile = _tiles[index];
-                          return _ScreenWallTile(
-                            key: ValueKey(tile.peerId),
-                            tile: tile,
-                            onDoubleTap: () => _openFullControl(tile),
-                            onEnterPassword: () => _showPasswordDialog(tile),
-                            onRemove: () => _removeTile(tile),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
+                  itemCount: kScreenWallMaxDevices,
+                  itemBuilder: (_, index) {
+                    if (index >= _tiles.length) {
+                      return _buildEmptySlot(context);
+                    }
+                    final tile = _tiles[index];
+                    return _ScreenWallTile(
+                      key: ValueKey(tile.peerId),
+                      tile: tile,
+                      onDoubleTap: () => _openFullControl(tile),
+                      onEnterPassword: () => _showPasswordDialog(tile),
+                      onRemove: () => _removeTile(tile),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
         ),
       ],
+    );
+  }
+
+  Widget _buildEmptySlot(BuildContext context) {
+    final hint = Theme.of(context).hintColor;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _showAddDevicesDialog,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).cardColor.withOpacity(0.35),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: Theme.of(context).dividerColor.withOpacity(0.45),
+            ),
+          ),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.add_circle_outline,
+                  size: 24,
+                  color: hint.withOpacity(0.6),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  translate('Add device'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: hint.withOpacity(0.75),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

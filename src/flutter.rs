@@ -588,6 +588,35 @@ impl FlutterHandler {
         self.push_event_(name, event, include, &[]);
     }
 
+    pub(crate) fn ui_session_count(&self) -> usize {
+        self.session_handlers.read().unwrap().len()
+    }
+
+    pub(crate) fn replay_peer_info_to(&self, session_id: &SessionID) -> Option<usize> {
+        let pi = self.peer_info.read().unwrap().clone();
+        if pi.displays.is_empty() {
+            return None;
+        }
+        let display = if (pi.current_display as usize) < pi.displays.len() {
+            pi.current_display as usize
+        } else {
+            0
+        };
+        let displays = Self::make_displays_msg(&pi.displays);
+        self.push_event_to(
+            "peer_info",
+            &[
+                ("username", &pi.username),
+                ("hostname", &pi.hostname),
+                ("platform", &pi.platform),
+                ("displays", &displays),
+                ("current_display", &display.to_string()),
+            ],
+            &[session_id],
+        );
+        Some(display)
+    }
+
     pub fn push_event_<V>(
         &self,
         name: &str,
@@ -1420,7 +1449,16 @@ pub fn session_start_(
     }
 
     if let Some(session) = sessions::get_session_by_session_id(session_id) {
-        let is_first_ui_session = session.session_handlers.read().unwrap().len() == 1;
+        let (is_first_ui_session, has_empty_displays) = {
+            let handlers = session.session_handlers.read().unwrap();
+            (
+                handlers.len() == 1,
+                handlers
+                    .get(session_id)
+                    .map(|h| h.displays.is_empty())
+                    .unwrap_or(false),
+            )
+        };
         if !is_connected && is_first_ui_session {
             log::info!(
                 "Session {} start, use texture render: {}",
@@ -1432,6 +1470,10 @@ pub fn session_start_(
                 let round = session.connection_round_state.lock().unwrap().new_round();
                 io_loop(session, round);
             });
+        } else if !is_connected && has_empty_displays {
+            if let Some(display) = session.ui_handler.replay_peer_info_to(session_id) {
+                session.refresh_video(display as _);
+            }
         }
         Ok(())
     } else {
@@ -2284,16 +2326,31 @@ pub mod sessions {
 
     #[inline]
     pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
-        SESSIONS
-            .write()
-            .unwrap()
-            .entry((session.get_id(), conn_type))
-            .or_insert(session)
-            .ui_handler
-            .session_handlers
-            .write()
-            .unwrap()
-            .insert(session_id, Default::default());
+        let old_preview = {
+            let mut sessions = SESSIONS.write().unwrap();
+            let key = (session.get_id(), conn_type);
+            let old = if sessions
+                .get(&key)
+                .map(|existing| existing.lc.read().unwrap().is_screen_wall_preview())
+                .unwrap_or(false)
+            {
+                sessions.remove(&key)
+            } else {
+                None
+            };
+            sessions
+                .entry(key)
+                .or_insert(session)
+                .ui_handler
+                .session_handlers
+                .write()
+                .unwrap()
+                .insert(session_id, Default::default());
+            old
+        };
+        if let Some(old) = old_preview {
+            old.close();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         update_session_count_to_server();
     }

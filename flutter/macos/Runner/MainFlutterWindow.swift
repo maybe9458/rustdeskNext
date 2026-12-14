@@ -73,7 +73,9 @@ class MainFlutterWindow: NSWindow {
             // DesktopLifecyclePlugin.register(with: controller.registrar(forPlugin: "DesktopLifecyclePlugin"))
             // Note: copy below from above RegisterGeneratedPlugins
             self.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))
-            DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))
+            // desktop_drop 0.4.4 attaches its DropTarget only to mainFlutterWindow,
+            // leaving secondary windows (RemotePage / FileManagerPage) unable to accept drops.
+            SubWindowDropTargetView.attach(to: controller)
             DeviceInfoPlusMacosPlugin.register(with: controller.registrar(forPlugin: "DeviceInfoPlusMacosPlugin"))
             FlutterCustomCursorPlugin.register(with: controller.registrar(forPlugin: "FlutterCustomCursorPlugin"))
             FPPPackageInfoPlusPlugin.register(with: controller.registrar(forPlugin: "FPPPackageInfoPlusPlugin"))
@@ -312,5 +314,115 @@ class MainFlutterWindow: NSWindow {
                     result(FlutterMethodNotImplemented)
                 }
         })
+    }
+}
+
+private final class SubWindowDropTargetView: NSView {
+    private let channel: FlutterMethodChannel
+
+    static func attach(to controller: FlutterViewController) {
+        let registrar = controller.registrar(forPlugin: "DesktopDropPlugin")
+        let channel = FlutterMethodChannel(
+            name: "desktop_drop",
+            binaryMessenger: registrar.messenger
+        )
+        let dropView = SubWindowDropTargetView(frame: controller.view.bounds, channel: channel)
+        dropView.translatesAutoresizingMaskIntoConstraints = false
+        var types: [NSPasteboard.PasteboardType] = [.fileURL]
+        types.append(contentsOf: NSFilePromiseReceiver.readableDraggedTypes.map {
+            NSPasteboard.PasteboardType($0)
+        })
+        dropView.registerForDraggedTypes(types)
+        controller.view.addSubview(dropView)
+        NSLayoutConstraint.activate([
+            dropView.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
+            dropView.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
+            dropView.topAnchor.constraint(equalTo: controller.view.topAnchor),
+            dropView.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
+        ])
+    }
+
+    init(frame frameRect: NSRect, channel: FlutterMethodChannel) {
+        self.channel = channel
+        super.init(frame: frameRect)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func convertPoint(_ location: NSPoint) -> [Double] {
+        let pt = convert(location, from: nil)
+        return [Double(pt.x), Double(bounds.height - pt.y)]
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        channel.invokeMethod("entered", arguments: convertPoint(sender.draggingLocation))
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        channel.invokeMethod("updated", arguments: convertPoint(sender.draggingLocation))
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        channel.invokeMethod("exited", arguments: nil)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        var urls: [String] = []
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true
+        ]
+        if let fileURLs = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: options
+        ) as? [URL] {
+            for url in fileURLs {
+                urls.append(url.path)
+            }
+        }
+        if !urls.isEmpty {
+            channel.invokeMethod("performOperation", arguments: urls)
+            return true
+        }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        let workQueue = OperationQueue()
+        workQueue.qualityOfService = .userInitiated
+        let destDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RustDeskDrops", isDirectory: true)
+        try? FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        sender.enumerateDraggingItems(
+            options: [],
+            for: self,
+            classes: [NSFilePromiseReceiver.self],
+            searchOptions: [:]
+        ) { draggingItem, _, _ in
+            guard let receiver = draggingItem.item as? NSFilePromiseReceiver else { return }
+            group.enter()
+            receiver.receivePromisedFiles(
+                atDestination: destDir,
+                options: [:],
+                operationQueue: workQueue
+            ) { fileURL, error in
+                if error == nil {
+                    lock.lock()
+                    urls.append(fileURL.path)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            if !urls.isEmpty {
+                self?.channel.invokeMethod("performOperation", arguments: urls)
+            }
+        }
+        return true
     }
 }

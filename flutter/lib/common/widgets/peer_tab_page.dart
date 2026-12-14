@@ -166,7 +166,7 @@ class _PeerTabPageState extends State<PeerTabPage>
               decoration: (hover.value
                   ? (selected ? decoBorder : deco)
                   : (selected ? decoBorder : null)),
-              child: Icon(Icons.grid_view_rounded, color: color)
+              child: Icon(Icons.view_module_rounded, color: color)
                   .paddingSymmetric(horizontal: 4),
             ).paddingSymmetric(horizontal: 4),
             onTap: () {
