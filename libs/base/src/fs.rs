@@ -438,6 +438,8 @@ pub struct TransferJob {
     pub is_remote: bool,
     pub is_last_job: bool,
     pub is_resume: bool,
+    #[serde(skip)]
+    pub awaiting_resume_digest: bool,
     pub file_num: i32,
     #[serde(skip_serializing)]
     files: Vec<FileEntry>,
@@ -844,9 +846,15 @@ impl TransferJob {
         }
     }
 
+    #[inline]
+    pub fn overwrite_detection_enabled(&self) -> bool {
+        self.enable_overwrite_detection
+    }
+
     pub fn pause_for_resume(&mut self) {
         self.is_last_job = true;
         self.is_resume = true;
+        self.awaiting_resume_digest = false;
         self.data_stream = None;
         if let Some(download) = self.download.as_mut() {
             download.confirmation = None;
@@ -1997,9 +2005,83 @@ mod tests {
 
         assert!(job.is_last_job);
         assert!(job.is_resume);
+        assert!(!job.awaiting_resume_digest);
         assert!(!job.file_confirmed);
         assert!(!job.file_is_waiting);
         assert_eq!(job.transferred, 0);
         assert_eq!(job.finished_size, 100);
+    }
+
+    #[test]
+    fn download_digest_cleans_empty_staging_and_resumes_partial_staging() {
+        let dir = TestTempDir::new("resume-digest");
+        std::fs::create_dir_all(&dir.path).unwrap();
+        let target = dir.path.join("sample.bin");
+        let staging = PathBuf::from(format!("{}.download", target.display()));
+        let digest_file = PathBuf::from(format!("{}.digest", target.display()));
+
+        let mut job = TransferJob::new_write(
+            2,
+            JobType::Generic,
+            "remote/sample.bin".to_string(),
+            DataSource::FilePath(target.clone()),
+            0,
+            true,
+            true,
+            true,
+        );
+        job.is_resume = true;
+        job.set_files(vec![FileEntry {
+            name: String::new(),
+            size: 1000,
+            modified_time: 123456,
+            ..Default::default()
+        }])
+        .unwrap();
+
+        let incoming = FileTransferDigest {
+            id: 2,
+            file_num: 0,
+            last_modified: 123456,
+            file_size: 1000,
+            ..Default::default()
+        };
+
+        // 0-byte leftover staging should restart cleanly instead of prompting overwrite.
+        std::fs::write(&staging, b"").unwrap();
+        std::fs::write(
+            &digest_file,
+            serde_json::to_string(&FileDigest {
+                size: 1000,
+                modified: 123456,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            job.download_digest(true, &incoming).unwrap(),
+            DigestCheckResult::NoSuchFile
+        ));
+        assert!(!staging.exists());
+        assert!(!digest_file.exists());
+
+        // Non-empty matching staging should report exact transferred_size for resume.
+        std::fs::write(&staging, vec![7u8; 512]).unwrap();
+        std::fs::write(
+            &digest_file,
+            serde_json::to_string(&FileDigest {
+                size: 1000,
+                modified: 123456,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        match job.download_digest(true, &incoming).unwrap() {
+            DigestCheckResult::NeedConfirm(d) => {
+                assert!(d.is_identical);
+                assert_eq!(d.transferred_size, 512);
+            }
+            _ => panic!("expected resumable digest confirmation"),
+        }
     }
 }

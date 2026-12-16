@@ -65,6 +65,8 @@ mod updater;
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod easytier_fallback;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod network_monitor;
 mod rustdesknext_defaults;
 mod ui_cm_interface;
 mod ui_interface;

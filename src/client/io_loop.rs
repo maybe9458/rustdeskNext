@@ -204,7 +204,7 @@ impl<T: InvokeUiSession> Remote<T> {
         )
         .await;
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        let (_easytier_process, result) =
+        let (mut easytier_process, result) =
             crate::easytier_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
 
         match result {
@@ -227,6 +227,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Err(error) => {
                         self.handler.on_error(&error.to_string());
+                        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                        if let Some(process) = easytier_process.take() {
+                            process.shutdown().await;
+                        }
                         self.handle_disconnected(round);
                         return;
                     }
@@ -248,6 +252,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.send_close_reason(&mut peer, "").await;
                     if kcp.is_some() {
                         tokio::time::sleep(KCP_CLOSE_REASON_FLUSH_DELAY).await;
+                    }
+                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                    if let Some(process) = easytier_process.take() {
+                        process.shutdown().await;
                     }
                     self.handle_disconnected(round);
                     return;
@@ -293,6 +301,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut webrtc_suspect_since: Option<Instant> = None;
                 let mut last_rx_progress = peer.rx_progress();
                 let mut peer_gone = false;
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                let (mut last_network_gen, mut network_changed_at) = {
+                    crate::network_monitor::ensure_started();
+                    (crate::network_monitor::generation(), None::<Instant>)
+                };
 
                 loop {
                     tokio::select! {
@@ -342,7 +355,17 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handler.msgbox("error", "Connection Error", "Timeout", "");
                                 break;
                             }
-                            if !self.read_jobs.is_empty() {
+                            let mut stop_loop = false;
+                            while let Ok(d) = self.receiver.try_recv() {
+                                if !self.handle_msg_from_ui(d, &mut peer).await {
+                                    stop_loop = true;
+                                    break;
+                                }
+                            }
+                            if stop_loop {
+                                break;
+                            }
+                            if self.read_jobs.iter().any(|j| !j.is_last_job) {
                                 if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
@@ -379,6 +402,21 @@ impl<T: InvokeUiSession> Remote<T> {
                                     .as_ref()
                                     .and_then(|k| k.peer_silent_for())
                                     .map_or(false, |silent| silent >= KCP_PEER_SILENCE_LIMIT);
+                            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                            {
+                                let current_network_gen = crate::network_monitor::generation();
+                                if current_network_gen != last_network_gen {
+                                    last_network_gen = current_network_gen;
+                                    network_changed_at = Some(Instant::now());
+                                }
+                                if let Some(changed_at) = network_changed_at {
+                                    if last_recv_time > changed_at {
+                                        network_changed_at = None;
+                                    } else if changed_at.elapsed() >= Duration::from_secs(5) {
+                                        peer_gone = true;
+                                    }
+                                }
+                            }
                             if peer_gone {
                                 log::info!("Peer stopped answering, reconnecting");
                                 #[cfg(feature = "flutter")]
@@ -450,6 +488,10 @@ impl<T: InvokeUiSession> Remote<T> {
             Err(err) => {
                 self.handler.on_establish_connection_error(err.to_string());
             }
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if let Some(process) = easytier_process.take() {
+            process.shutdown().await;
         }
         self.handle_disconnected(round);
         #[cfg(target_os = "android")]
@@ -1078,9 +1120,25 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::PauseJob(id) => {
                 if let Some(job) = get_job(id, &mut self.read_jobs) {
+                    let paused_finished = job.finished_size();
+                    let paused_file_num = job.file_num() - 1;
                     job.pause_for_resume();
+                    self.last_update_jobs_status.1.remove(&id);
+                    self.handler
+                        .job_progress(id, paused_file_num, 0.0, paused_finished as f64);
+                    if !self.read_jobs.iter().any(|j| !j.is_last_job) {
+                        self.timer = crate::rustdesk_interval(time::interval_at(
+                            Instant::now() + SEC30,
+                            SEC30,
+                        ));
+                    }
                 } else if let Some(job) = get_job(id, &mut self.write_jobs) {
+                    let paused_finished = job.finished_size();
+                    let paused_file_num = job.file_num() - 1;
                     job.pause_for_resume();
+                    self.last_update_jobs_status.1.remove(&id);
+                    self.handler
+                        .job_progress(id, paused_file_num, 0.0, paused_finished as f64);
                     let mut msg_out = Message::new();
                     let mut file_action = FileAction::new();
                     file_action.set_cancel(FileTransferCancel {
@@ -1092,10 +1150,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::ResumeJob((id, is_remote)) => {
+                self.last_update_jobs_status.1.remove(&id);
                 if is_remote {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
                         job.is_last_job = false;
                         job.is_resume = true;
+                        job.awaiting_resume_digest = job.overwrite_detection_enabled();
                         allow_err!(
                             peer.send(&fs::new_send(
                                 id,
@@ -1195,6 +1255,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             },
                             ..Default::default()
                         };
+                        job.awaiting_resume_digest = false;
                         job.confirm(&req).await;
                         file_action.set_send_confirm(req);
                         msg.set_file_action(file_action);
@@ -1453,14 +1514,14 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         };
         last_update_jobs_status.1.insert(job.id(), transferred);
-        let speed = (transferred - last_transferred) as f64 / (elapsed as f64 / 1000.);
+        let speed = transferred.saturating_sub(last_transferred) as f64 / (elapsed as f64 / 1000.);
         let file_num = job.file_num() - 1;
         handler.job_progress(job.id(), file_num, speed, job.finished_size() as f64);
     }
 
     fn update_jobs_status(&mut self) {
         let elapsed = self.last_update_jobs_status.0.elapsed().as_millis() as i32;
-        if elapsed >= 1000 {
+        if elapsed >= 250 {
             for job in self.read_jobs.iter() {
                 if job.is_last_job {
                     continue;
@@ -2087,7 +2148,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 job.default_overwrite_strategy();
                                             let mut offset = 0;
                                             if digest.is_identical && job.is_resume {
-                                                if digest.transferred_size > 0 {
+                                                if digest.transferred_size > 0
+                                                    && digest.transferred_size <= u32::MAX as u64
+                                                {
                                                     overwrite_strategy = Some(true);
                                                     offset = digest.transferred_size as _;
                                                 }
@@ -2106,6 +2169,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                                     ..Default::default()
                                                 };
                                                 job.confirm(&req).await;
+                                                if offset > 0 {
+                                                    self.last_update_jobs_status
+                                                        .1
+                                                        .insert(digest.id, job.transferred());
+                                                }
                                                 let msg = new_send_confirm(req);
                                                 allow_err!(peer.send(&msg).await);
                                             } else {
@@ -2163,6 +2231,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                             union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
                                                             ..Default::default()
                                                         };
+                                                        job.awaiting_resume_digest = false;
                                                         job.confirm(&req).await;
                                                         let msg = new_send_confirm(req);
                                                         allow_err!(peer.send(&msg).await);
@@ -2174,6 +2243,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                                         if digest.is_identical
                                                             && job.is_resume
                                                             && digest.transferred_size > 0
+                                                            && digest.transferred_size
+                                                                <= u32::MAX as u64
                                                         {
                                                             overwrite_strategy = Some(true);
                                                             offset = digest.transferred_size as _;
@@ -2191,7 +2262,15 @@ impl<T: InvokeUiSession> Remote<T> {
                                                                     }),
                                                                     ..Default::default()
                                                                 };
+                                                            job.awaiting_resume_digest = false;
                                                             job.confirm(&req).await;
+                                                            if offset > 0 {
+                                                                self.last_update_jobs_status.1.insert(
+                                                                    digest.id,
+                                                                    job.transferred()
+                                                                        .saturating_add(u64::from(offset)),
+                                                                );
+                                                            }
                                                             let msg = new_send_confirm(req);
                                                             allow_err!(peer.send(&msg).await);
                                                         } else {
@@ -2211,6 +2290,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                         union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)),
                                                         ..Default::default()
                                                     };
+                                                        job.awaiting_resume_digest = false;
                                                         // This did not approve replacing an existing local file.
                                                         let msg = new_send_confirm(req);
                                                         allow_err!(peer.send(&msg).await);
@@ -2235,7 +2315,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             let id = block.id;
                             let mut write_error = None;
                             if let Some(job) = fs::get_job(block.id, &mut self.write_jobs) {
-                                if job.is_last_job {
+                                if job.is_last_job || job.awaiting_resume_digest {
                                     return true;
                                 }
                                 let result = job.write(block).await;
@@ -2251,8 +2331,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Done(d)) => {
                             if fs::get_job(d.id, &mut self.write_jobs)
-                                .map(|j| j.is_last_job)
+                                .map(|j| j.is_last_job || j.awaiting_resume_digest)
                                 .unwrap_or(false)
+                                || fs::get_job(d.id, &mut self.read_jobs)
+                                    .map(|j| j.is_last_job)
+                                    .unwrap_or(false)
                             {
                                 return true;
                             }
@@ -2319,8 +2402,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Error(e)) => {
                             if fs::get_job(e.id, &mut self.write_jobs)
-                                .map(|j| j.is_last_job)
+                                .map(|j| j.is_last_job || j.awaiting_resume_digest)
                                 .unwrap_or(false)
+                                || fs::get_job(e.id, &mut self.read_jobs)
+                                    .map(|j| j.is_last_job)
+                                    .unwrap_or(false)
                             {
                                 return true;
                             }
@@ -2613,7 +2699,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     },
                     Some(file_action::Union::SendConfirm(c)) => {
                         if let Some(job) = fs::get_job(c.id, &mut self.read_jobs) {
-                            job.confirm(&c).await;
+                            if !job.is_last_job {
+                                job.confirm(&c).await;
+                            }
                         }
                     }
                     _ => {}

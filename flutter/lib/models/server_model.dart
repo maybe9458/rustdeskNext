@@ -63,7 +63,7 @@ class ServerModel with ChangeNotifier {
 
   void _ensureMacDropSender() {
     if (_macDropSenderInitialized ||
-        !isMacOS ||
+        (!isMacOS && !isLinux) ||
         desktopType != DesktopType.cm ||
         isTest) {
       return;
@@ -91,7 +91,9 @@ class ServerModel with ChangeNotifier {
   }
 
   void syncMacDropSender() {
-    if (!isMacOS || desktopType != DesktopType.cm || isTest) return;
+    if ((!isMacOS && !isLinux) || desktopType != DesktopType.cm || isTest) {
+      return;
+    }
     _ensureMacDropSender();
     final enabled = _clients.any((c) =>
         c.authorized &&

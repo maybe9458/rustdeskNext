@@ -1,6 +1,7 @@
 #include "my_application.h"
 
 #include "bump_mouse.h"
+#include "remote_drop_sender.h"
 
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
@@ -195,6 +196,8 @@ static void my_application_activate(GApplication* application) {
   side_buttons_init_for_window(window, side_channel);
   g_object_unref(side_channel);
 
+  remote_drop_sender_init(fl_view_get_engine(view));
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -220,6 +223,7 @@ static gboolean my_application_local_command_line(GApplication* application, gch
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  remote_drop_sender_dispose();
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_object(&self->host_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

@@ -1592,6 +1592,7 @@ async fn start_read_job(
 
             // Attach connection id so CM can route read blocks back correctly
             job.conn_id = conn_id;
+            let _ = fs::remove_job(id, read_jobs);
             read_jobs.push(job);
         }
         Ok(Err(e)) => {

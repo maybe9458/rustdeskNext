@@ -180,6 +180,19 @@ impl TransferJob {
             && (Path::new(&format!("{}.download", target.display())).try_exists()?
                 || Path::new(&format!("{}.digest", target.display())).try_exists()?)
         {
+            if resume {
+                let staging = PathBuf::from(format!("{}.download", target.display()));
+                let digest_file = PathBuf::from(format!("{}.digest", target.display()));
+                let staging_empty = !staging.try_exists()?
+                    || std::fs::metadata(&staging)
+                        .map(|m| m.len() == 0)
+                        .unwrap_or(false);
+                if staging_empty {
+                    remove_if_exists(&staging)?;
+                    remove_if_exists(&digest_file)?;
+                    return Ok(DigestCheckResult::NoSuchFile);
+                }
+            }
             return Ok(DigestCheckResult::NeedConfirm(FileTransferDigest {
                 id: digest.id,
                 file_num: digest.file_num,

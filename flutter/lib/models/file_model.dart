@@ -1185,9 +1185,20 @@ class JobController {
       final jobIndex = getJob(id);
       if (jobIndex >= 0 && jobTable.length > jobIndex) {
         final job = jobTable[jobIndex];
+        final speed = double.parse(evt['speed']);
+        final finishedSize = int.parse(evt['finished_size']);
+        if (job.state == JobState.paused) {
+          if (speed > 0) return;
+          job.fileNum = int.parse(evt['file_num']);
+          job.speed = 0;
+          job.finishedSize = finishedSize;
+          job.recvJobRes = true;
+          jobTable.refresh();
+          return;
+        }
         job.fileNum = int.parse(evt['file_num']);
-        job.speed = double.parse(evt['speed']);
-        job.finishedSize = int.parse(evt['finished_size']);
+        job.speed = speed;
+        job.finishedSize = finishedSize;
         job.recvJobRes = true;
         jobTable.refresh();
       }
@@ -1214,6 +1225,9 @@ class JobController {
       return true;
     }
     final job = jobTable[jobIndex];
+    if (job.type == JobType.transfer && job.state == JobState.paused) {
+      return true;
+    }
     if (job.type == JobType.transfer &&
         job.isRemoteToLocal &&
         job.state == JobState.error) {
@@ -1265,6 +1279,7 @@ class JobController {
     if (jobIndex != -1) {
       final job = jobTable[jobIndex];
       if (job.state == JobState.done && job.err == "cancel") return;
+      if (job.type == JobType.transfer && job.state == JobState.paused) return;
       job.state = JobState.error;
       job.err = err;
       job.recvJobRes = true;
@@ -1431,10 +1446,11 @@ class JobController {
     final jobIndex = getJob(jobId);
     if (jobIndex != -1) {
       final job = jobTable[jobIndex];
+      job.state = JobState.inProgress;
+      job.speed = 0;
+      jobTable.refresh();
       bind.sessionResumeJob(
           sessionId: sessionId, actId: job.id, isRemote: job.isRemoteToLocal);
-      job.state = JobState.inProgress;
-      jobTable.refresh();
     } else {
       debugPrint("jobId $jobId is not exists");
     }

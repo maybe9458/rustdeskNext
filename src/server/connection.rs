@@ -5700,6 +5700,7 @@ impl Connection {
             .await;
         job.is_remote = true;
         job.conn_id = self.inner.id();
+        let _ = fs::remove_job(job.id, &mut self.read_jobs);
         self.read_jobs.push(job);
         self.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
         let audit_path = if job_type == fs::JobType::Printer {

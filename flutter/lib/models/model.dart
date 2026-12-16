@@ -1000,7 +1000,7 @@ class FfiModel with ChangeNotifier {
     reconnect(parent.target!.dialogManager, sessionId, false);
   }
 
-  /// Auto-retry check for "Remote desktop is offline" error.
+  /// Auto-retry check for transient network/offline errors on an established session.
   /// returns true to auto-retry, false otherwise.
   bool shouldAutoRetryOnOffline(
     String type,
@@ -1009,27 +1009,43 @@ class FfiModel with ChangeNotifier {
   ) {
     if (type == 'error' &&
         title == 'Connection Error' &&
-        text == 'Remote desktop is offline' &&
-        _pi.isSet.isTrue) {
-      // Auto retry for ~30s (server's peer offline threshold) when controlled peer's account changes
-      // (e.g., signout, switch user, login into OS) causes temporary offline via websocket/tcp connection.
-      // The actual wait may exceed 30s (e.g., 20s elapsed + 16s next retry = 36s), which is acceptable
-      // since the controlled side reconnects quickly after account changes.
+        _pi.isSet.isTrue &&
+        !isPermanentConnectionError(text)) {
+      // Auto retry for ~120s when an established session drops due to network
+      // switching, transient outage, or remote account changes.
       // Uses time-based check instead of _reconnects count because user can manually retry.
       // https://github.com/rustdesk/rustdesk/discussions/14048
       if (_offlineReconnectStartTime == null) {
-        // First offline, record time and start retry
         _offlineReconnectStartTime = DateTime.now();
         return true;
       } else {
         final elapsed =
             DateTime.now().difference(_offlineReconnectStartTime!).inSeconds;
-        if (elapsed < 30) {
+        if (elapsed < 120) {
           return true;
         }
       }
     }
     return false;
+  }
+
+  static bool isPermanentConnectionError(String text) {
+    final lower = text.toLowerCase();
+    return lower.contains('manually') ||
+        lower.contains('restricted') ||
+        lower.contains('not allowed') ||
+        lower.contains('incoming only') ||
+        lower.contains('mismatch') ||
+        lower.contains('not exist') ||
+        lower.contains('kicked') ||
+        lower.contains('password') ||
+        lower.contains('2fa') ||
+        lower.contains('auth') ||
+        lower.contains('rejected') ||
+        lower.contains('declined') ||
+        lower.contains('blacklist') ||
+        lower.contains('whitelist') ||
+        lower.contains('closed by');
   }
 
   handleToast(Map<String, dynamic> evt, SessionID sessionId, String peerId) {
@@ -1098,7 +1114,7 @@ class FfiModel with ChangeNotifier {
       _timer = Timer(Duration(seconds: _reconnects), () {
         reconnect(dialogManager, sessionId, false);
       });
-      _reconnects *= 2;
+      _reconnects = (_reconnects * 2).clamp(1, 15);
     } else {
       _reconnects = 1;
       _offlineReconnectStartTime = null;

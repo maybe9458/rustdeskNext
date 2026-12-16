@@ -292,6 +292,23 @@ async fn wait_for_retry(delay: f32, restarted: tokio::sync::futures::Notified<'_
     }
 }
 
+fn is_transient_network_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("10054")
+        || lower.contains("11001")
+        || lower.contains("10051")
+        || lower.contains("10065")
+        || lower.contains("network is unreachable")
+        || lower.contains("no route to host")
+        || lower.contains("host is unreachable")
+        || lower.contains("failed to lookup")
+        || lower.contains("nodename nor servname")
+        || lower.contains("temporary failure in name resolution")
+        || lower.contains("name or service not known")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+}
+
 #[derive(Clone)]
 pub struct RendezvousMediator {
     addr: TargetAddr<'static>,
@@ -323,7 +340,10 @@ impl RendezvousMediator {
         check_zombie();
         let server = new_server();
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        tokio::spawn(crate::easytier_fallback::receive_invites(server.clone()));
+        {
+            tokio::spawn(crate::easytier_fallback::receive_invites(server.clone()));
+            crate::network_monitor::start_server_monitor();
+        }
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }
@@ -364,11 +384,9 @@ impl RendezvousMediator {
                                 *timeout.write().unwrap() = FAST_RETRY_TIMEOUT;
                             }
                             let err = format!("rendezvous mediator error: {err}");
-                            // When user reboot, there might be below error, waiting too long
-                            // (CONNECT_TIMEOUT 18s) will make user think there is bug
-                            if err.contains("10054") || err.contains("11001") {
-                                // No such host is known. (os error 11001)
-                                // An existing connection was forcibly closed by the remote host. (os error 10054): also happens for UDP
+                            // When user reboot or network recovers, waiting too long
+                            // (CONNECT_TIMEOUT 18s) delays reconnection across platforms.
+                            if is_transient_network_error(&err) {
                                 *timeout.write().unwrap() = FAST_RETRY_TIMEOUT;
                             }
                             log::error!("{err}");
@@ -427,11 +445,13 @@ impl RendezvousMediator {
         let mut reg_timeout = MIN_REG_TIMEOUT;
         const MAX_FAILS1: i64 = 2;
         const MAX_FAILS2: i64 = 4;
-        const DNS_INTERVAL: i64 = 60_000;
+        const DNS_INTERVAL: i64 = 15_000;
         let mut fails = 0;
         let mut last_register_resp: Option<Instant> = None;
         let mut last_register_sent: Option<Instant> = None;
-        let mut last_dns_check = Instant::now();
+        let mut last_dns_check = Instant::now()
+            .checked_sub(Duration::from_millis(DNS_INTERVAL as u64))
+            .unwrap_or_else(Instant::now);
         let mut old_latency = 0;
         let mut ema_latency = 0;
         loop {
@@ -2234,5 +2254,19 @@ mod tests {
             ),
             Some(Ipv4Addr::new(172, 16, 1, 11))
         );
+    }
+
+    #[test]
+    fn transient_network_errors_trigger_fast_retry_across_platforms() {
+        assert!(super::is_transient_network_error(
+            "No such host is known. (os error 11001)"
+        ));
+        assert!(super::is_transient_network_error(
+            "failed to lookup address information: nodename nor servname provided"
+        ));
+        assert!(super::is_transient_network_error(
+            "Network is unreachable (os error 51)"
+        ));
+        assert!(!super::is_transient_network_error("invalid public key"));
     }
 }
