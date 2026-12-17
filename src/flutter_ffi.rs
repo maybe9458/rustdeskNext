@@ -2817,6 +2817,11 @@ pub fn main_get_common(key: String) -> String {
         };
         #[cfg(not(target_os = "linux"))]
         return String::new();
+    } else if key == "is-deb-installed" {
+        #[cfg(target_os = "linux")]
+        return crate::platform::linux_deb_update::is_deb_installed().to_string();
+        #[cfg(not(target_os = "linux"))]
+        return false.to_string();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "local-permanent-password-set" {
@@ -2831,14 +2836,14 @@ pub fn main_get_common(key: String) -> String {
                 }
             }
         } else if let Some(release_page_url) = key.strip_prefix("verified-download-url-") {
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             {
                 return match verified_update_artifact_for_release_page_url(release_page_url) {
                     Ok(artifact) => artifact.url,
                     Err(e) => format!("error:{}", e),
                 };
             }
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
             {
                 "error:unsupported".to_owned()
             }
@@ -2867,7 +2872,7 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
     SyncReturn(main_get_common(key))
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn push_update_me_error(error: String) {
     let data = HashMap::from([("name", "update-me".to_owned()), ("error", error)]);
     let _res = flutter::push_global_event(
@@ -2876,13 +2881,13 @@ fn push_update_me_error(error: String) {
     );
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn verified_update_artifact_for_release_page_url(
     release_page_url: &str,
 ) -> ResultType<crate::update_metadata::VerifiedUpdateArtifact> {
     #[cfg(target_os = "windows")]
     let update_msi = crate::platform::windows::is_msi_installed()? && !crate::is_custom_client();
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     let update_msi = false;
     let query = crate::updater::current_update_artifact_query(update_msi);
     crate::updater::verified_update_artifact_for_release_page_url(release_page_url, query)
@@ -2921,7 +2926,7 @@ pub fn main_set_common(_key: String, _value: String) {
             );
         });
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         use crate::updater::get_update_download_file_from_url;
         if _key == "download-new-version" {
@@ -2998,6 +3003,12 @@ pub fn main_set_common(_key: String, _value: String) {
             );
             #[cfg(target_os = "macos")]
             let update_res = crate::platform::macos::update_to_verified_dmg(
+                new_version_file_str,
+                &artifact.sha256,
+                Some(artifact.size),
+            );
+            #[cfg(target_os = "linux")]
+            let update_res = crate::platform::linux_deb_update::update_to_verified_deb(
                 new_version_file_str,
                 &artifact.sha256,
                 Some(artifact.size),

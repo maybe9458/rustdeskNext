@@ -171,7 +171,43 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                     onHover: (value) => _editHover.value = value,
                   ),
                 ),
-              )
+              ),
+            if ((isWindows || isMacOS || isLinux) && !isIncomingOnly)
+              Positioned(
+                bottom: 0,
+                left: isOutgoingOnly ? 42 : 14,
+                right: 12,
+                child: IgnorePointer(
+                  child: SizedBox(
+                    height: 42,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FutureBuilder<String>(
+                        future: version.isNotEmpty
+                            ? Future.value(version)
+                            : bind.mainGetVersion(),
+                        builder: (_, snapshot) {
+                          final v = (snapshot.data ?? version).trim();
+                          if (v.isEmpty) return const SizedBox.shrink();
+                          return Text(
+                            'v$v',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: (Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.color ??
+                                      Colors.grey)
+                                  .withOpacity(0.65),
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -443,7 +479,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         updateUrl.isNotEmpty &&
         !isCardClosed &&
         bind.mainUriPrefixSync().contains('rustdesk')) {
-      final isToUpdate = (isWindows || isMacOS) && bind.mainIsInstalled();
+      final isToUpdate = ((isWindows || isMacOS) && bind.mainIsInstalled()) ||
+          (isLinux && bind.mainGetCommonSync(key: 'is-deb-installed') == 'true');
       String btnText = isToUpdate ? 'Update' : 'Download';
       GestureTapCallback onPressed = () async {
         final Uri url = Uri.parse(updateUrl);

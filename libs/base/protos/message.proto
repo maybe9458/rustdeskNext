@@ -432,7 +432,14 @@ message FileResponse {
     FileTransferDone done = 4;
     FileTransferDigest digest = 5;
     ReadEmptyDirsResponse empty_dirs = 6;
+    FileTransferBlockAck block_ack = 7;
   }
+}
+
+message FileTransferBlockAck {
+  int32 id = 1;
+  sint32 file_num = 2;
+  uint32 blk_id = 3;
 }
 
 message FileTransferDigest {

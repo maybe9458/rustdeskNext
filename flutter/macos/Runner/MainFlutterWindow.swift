@@ -719,9 +719,10 @@ private final class RemoteDropSenderController {
             }
         } else {
             dragActive = false
-            if panel?.isVisible == true && !hovering {
+            if panel?.isVisible == true {
                 releaseTicks += 1
-                if releaseTicks >= 3 {
+                if (!hovering && releaseTicks >= 3) || releaseTicks >= 6 {
+                    hovering = false
                     hidePanel()
                     releaseTicks = 0
                 }

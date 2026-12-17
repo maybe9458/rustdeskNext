@@ -3475,6 +3475,29 @@ pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
     std::process::exit(0);
 }
 
+/// Stops the running service and closes all app processes while keeping the
+/// Windows service and startup tray shortcut intact for the next boot.
+/// Returns `true` on failure or UAC cancellation so the caller keeps running.
+pub fn quit_app_keep_service() -> bool {
+    log::info!("Quitting application while keeping service installed...");
+    let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
+    let cmds = format!(
+        "
+    chcp 65001
+    net stop {app_name} /y
+    taskkill /F /IM {broker_exe}
+    taskkill /F /IM {app_name}.exe{filter}
+    ",
+        app_name = crate::get_app_name(),
+        broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
+    );
+    if let Err(err) = run_cmds(cmds, false, "quit") {
+        log::debug!("{err}");
+        return true;
+    }
+    std::process::exit(0);
+}
+
 fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallCommands> {
     let app_name = crate::get_app_name();
     for value in [path, exe] {

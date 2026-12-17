@@ -196,6 +196,8 @@ pub enum FS {
         file_num: i32,
         data: Bytes,
         compressed: bool,
+        #[serde(default)]
+        blk_id: u32,
     },
     WriteDone {
         id: i32,
@@ -244,6 +246,11 @@ pub enum FS {
         file_num: i32,
         skip: bool,
         offset_blk: u32,
+        conn_id: i32,
+    },
+    BlockAckForRead {
+        id: i32,
+        blk_id: u32,
         conn_id: i32,
     },
     ReadAllFiles {
@@ -461,6 +468,8 @@ pub enum Data {
         #[serde(skip)]
         data: bytes::Bytes,
         compressed: bool,
+        #[serde(default)]
+        blk_id: u32,
         conn_id: i32,
     },
     /// File read completed successfully

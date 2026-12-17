@@ -3507,6 +3507,12 @@ mod tests {
                     "size": 3000,
                     "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.3-x86_64.exe",
                     "digest": "sha256:{sha}"
+                  }},
+                  {{
+                    "name": "rustdesk-2.0.2-x86_64.deb",
+                    "size": 4000,
+                    "browser_download_url": "https://github.com/maybe9458/rustdeskNext/releases/download/rustdesknext/rustdesk-2.0.2-x86_64.deb",
+                    "digest": "sha256:{sha}"
                   }}
                 ]
               }}
@@ -3523,6 +3529,13 @@ mod tests {
             .unwrap()
             .expect("win x64 candidate");
         assert_eq!(win.version, "2.0.3");
+
+        let linux = select_github_update_candidate(payload.as_bytes(), "x86_64", "deb")
+            .unwrap()
+            .expect("linux x64 deb candidate");
+        assert_eq!(linux.version, "2.0.2");
+        assert_eq!(linux.size, 4000);
+        assert_eq!(linux.sha256, sha);
     }
 
     #[test]

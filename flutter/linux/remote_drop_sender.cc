@@ -351,9 +351,10 @@ gboolean poll_x11_drag_state(gpointer) {
     if (!g_state.visible) {
       show_pill_bottom_right(cur_x, cur_y);
     }
-  } else if (!button_down && g_state.visible && !g_state.hovering) {
+  } else if (!button_down && g_state.visible) {
     g_state.release_ticks += 1;
-    if (g_state.release_ticks >= 3) {
+    if ((!g_state.hovering && g_state.release_ticks >= 3) ||
+        g_state.release_ticks >= 6) {
       hide_pill();
     }
   }
@@ -439,6 +440,13 @@ void remote_drop_sender_dispose() {
     g_state.container = nullptr;
     g_state.label = nullptr;
   }
-  g_clear_object(&g_state.css_provider);
+  if (g_state.css_provider != nullptr) {
+    GdkScreen* screen = gdk_screen_get_default();
+    if (screen != nullptr) {
+      gtk_style_context_remove_provider_for_screen(
+          screen, GTK_STYLE_PROVIDER(g_state.css_provider));
+    }
+    g_clear_object(&g_state.css_provider);
+  }
   g_clear_object(&g_state.channel);
 }

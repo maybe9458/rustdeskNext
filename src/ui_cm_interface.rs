@@ -759,9 +759,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     }
                                 }
                                 Data::FS(mut fs) => {
-                                    if let ipc::FS::WriteBlock { id, file_num, data: _, compressed } = fs {
+                                    if let ipc::FS::WriteBlock { id, file_num, data: _, compressed, blk_id } = fs {
                                         if let Ok(bytes) = self.stream.next_raw().await {
-                                            fs = ipc::FS::WriteBlock{id, file_num, data:bytes.into(), compressed};
+                                            fs = ipc::FS::WriteBlock{id, file_num, data:bytes.into(), compressed, blk_id};
                                             handle_fs(fs, &mut write_jobs, &mut self.read_jobs, &self.tx, Some(&tx_log), self.conn_id).await;
                                         }
                                     } else {
@@ -882,13 +882,14 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                     // Note: Empty data (for empty files) is correctly handled. BytesCodec with raw=false
                     // (the default for IPC connections) adds a length prefix, so send_raw(Bytes::new())
                     // sends a 1-byte frame that next_raw() can correctly receive as empty data.
-                    if let Data::FileBlockFromCM { id, file_num, ref data, compressed, conn_id } = data {
+                    if let Data::FileBlockFromCM { id, file_num, ref data, compressed, blk_id, conn_id } = data {
                         // Send metadata first (data field is skipped by serde), then raw data bytes
                         if let Err(e) = self.stream.send(&Data::FileBlockFromCM {
                             id,
                             file_num,
                             data: bytes::Bytes::new(), // placeholder, skipped by serde
                             compressed,
+                            blk_id,
                             conn_id,
                         }).await {
                             log::error!("error sending FileBlockFromCM metadata: {}", e);
@@ -1279,6 +1280,7 @@ async fn handle_fs(
             // is flushed and unlocked before resume reopens it, while keeping partial files.
             let _ = fs::remove_job(id, write_jobs);
             write_jobs.push(job);
+            send_raw(fs::new_block_ack(id, -1, 0), tx);
         }
         ipc::FS::CancelWrite { id } => {
             if let Some(job) = fs::remove_job(id, write_jobs) {
@@ -1335,19 +1337,28 @@ async fn handle_fs(
             file_num,
             data,
             compressed,
+            blk_id,
         } => {
             if let Some(job) = fs::get_job(id, write_jobs) {
-                if let Err(err) = job
+                match job
                     .write(FileTransferBlock {
                         id,
                         file_num,
                         data,
                         compressed,
+                        blk_id,
                         ..Default::default()
                     })
                     .await
                 {
-                    send_raw(fs::new_error(id, err, file_num), &tx);
+                    Ok(()) => {
+                        if blk_id > 0 {
+                            send_raw(fs::new_block_ack(id, file_num, blk_id), &tx);
+                        }
+                    }
+                    Err(err) => {
+                        send_raw(fs::new_error(id, err, file_num), &tx);
+                    }
                 }
             }
         }
@@ -1485,6 +1496,15 @@ async fn handle_fs(
                     ..Default::default()
                 };
                 job.confirm(&req).await;
+            }
+        }
+        ipc::FS::BlockAckForRead {
+            id,
+            blk_id,
+            conn_id: _,
+        } => {
+            if let Some(job) = fs::get_job(id, read_jobs) {
+                job.on_block_ack(blk_id);
             }
         }
         // Recursively list all files in a directory.
@@ -1675,6 +1695,7 @@ async fn handle_read_jobs_tick(
                     file_num: block.file_num,
                     data: block.data,
                     compressed: block.compressed,
+                    blk_id: block.blk_id,
                     conn_id,
                 }) {
                     log::error!("error sending FileBlockFromCM via IPC: {}", e);

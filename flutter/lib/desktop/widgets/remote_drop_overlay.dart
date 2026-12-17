@@ -316,7 +316,7 @@ class _RemoteDropOverlayState extends State<RemoteDropOverlay> {
     }
     return Positioned(
       right: 16,
-      bottom: 16,
+      bottom: 68,
       child: Obx(() {
         final jobs = _currentTrackedJobs();
         if (jobs.isEmpty) return const SizedBox.shrink();

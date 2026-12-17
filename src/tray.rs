@@ -75,10 +75,19 @@ fn make_tray() -> hbb_common::ResultType<()> {
         None
     };
     let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
-    if let Some(quit_i) = &quit_i {
-        tray_menu.append_items(&[&open_i, quit_i]).ok();
+    #[cfg(windows)]
+    let exit_i = if !hide_stop_service {
+        Some(MenuItem::new(translate("Quit".to_owned()), true, None))
     } else {
-        tray_menu.append_items(&[&open_i]).ok();
+        None
+    };
+    tray_menu.append(&open_i).ok();
+    if let Some(quit_i) = &quit_i {
+        tray_menu.append(quit_i).ok();
+    }
+    #[cfg(windows)]
+    if let Some(exit_i) = &exit_i {
+        tray_menu.append(exit_i).ok();
     }
     let tooltip = |count: usize| {
         if count == 0 {
@@ -188,39 +197,52 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         if let Ok(event) = menu_channel.try_recv() {
-            if let Some(quit_i) = &quit_i {
-                if event.id == quit_i.id() {
-                    /* failed in windows, seems no permission to check system process
-                    if !crate::check_process("--server", false) {
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    */
-                    // Remove the icon first: on success `uninstall_service()` ends
-                    // this process with `std::process::exit`, which skips the
-                    // destructor that would remove it, leaving a ghost icon behind.
-                    #[cfg(windows)]
+            if quit_i.as_ref().is_some_and(|i| event.id == i.id()) {
+                /* failed in windows, seems no permission to check system process
+                if !crate::check_process("--server", false) {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                */
+                // Remove the icon first: on success `uninstall_service()` ends
+                // this process with `std::process::exit`, which skips the
+                // destructor that would remove it, leaving a ghost icon behind.
+                #[cfg(windows)]
+                let _ = _tray_icon
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .map(|t| t.set_visible(false));
+                if !crate::platform::uninstall_service(false, false) {
+                    *control_flow = ControlFlow::Exit;
+                }
+                // Still alive, so stopping the service failed or was cancelled
+                // in the UAC prompt. Show the icon again.
+                #[cfg(windows)]
+                let _ = _tray_icon
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .map(|t| t.set_visible(true));
+            } else if event.id == open_i.id() {
+                open_func();
+            } else {
+                #[cfg(windows)]
+                if exit_i.as_ref().is_some_and(|i| event.id == i.id()) {
                     let _ = _tray_icon
                         .lock()
                         .unwrap()
                         .as_mut()
                         .map(|t| t.set_visible(false));
-                    if !crate::platform::uninstall_service(false, false) {
+                    if !crate::platform::windows::quit_app_keep_service() {
                         *control_flow = ControlFlow::Exit;
                     }
-                    // Still alive, so stopping the service failed or was cancelled
-                    // in the UAC prompt. Show the icon again.
-                    #[cfg(windows)]
                     let _ = _tray_icon
                         .lock()
                         .unwrap()
                         .as_mut()
                         .map(|t| t.set_visible(true));
-                } else if event.id == open_i.id() {
-                    open_func();
                 }
-            } else if event.id == open_i.id() {
-                open_func();
             }
         }
 

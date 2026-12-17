@@ -30,11 +30,11 @@ use winapi::{
             SetWindowRgn, ShowWindow, TranslateMessage, UpdateWindow, WindowFromPoint, CS_HREDRAW,
             CS_VREDRAW, DT_CENTER, DT_SINGLELINE, DT_VCENTER, GA_ROOT, GUITHREADINFO,
             GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, HWND_TOPMOST,
-            IDC_ARROW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MSG, PAINTSTRUCT, SM_SWAPBUTTON,
-            SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, VK_LBUTTON, VK_RBUTTON,
-            WM_COPYDATA, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_PAINT, WM_TIMER, WM_USER,
-            WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_POPUP,
+            IDC_ARROW, MA_NOACTIVATE, MONITORINFO, MONITOR_DEFAULTTONEAREST, MSG, PAINTSTRUCT,
+            SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, VK_LBUTTON,
+            VK_RBUTTON, WM_COPYDATA, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_MOUSEACTIVATE,
+            WM_PAINT, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
 };
@@ -261,29 +261,34 @@ fn run_window_thread() {
 }
 
 unsafe fn sync_timer(hwnd: HWND, enabled: bool) {
-    WATCH_STATE.with(|cell| {
+    let (start_timer, stop_timer, hide_window) = WATCH_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
         if enabled {
-            if !st.timer_running {
-                SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, None);
-                st.timer_running = true;
-            }
+            let start = !st.timer_running;
+            st.timer_running = true;
+            (start, false, false)
         } else {
-            if st.timer_running {
-                KillTimer(hwnd, TIMER_ID);
-                st.timer_running = false;
-            }
-            if st.visible {
-                ShowWindow(hwnd, SW_HIDE);
-                st.visible = false;
-                st.hovered = false;
-            }
+            let stop = st.timer_running;
+            st.timer_running = false;
+            let hide = st.visible;
+            st.visible = false;
+            st.hovered = false;
             st.was_down = false;
             st.press_hwnd = null_mut();
             st.press_root = null_mut();
             st.release_ticks = 0;
+            (false, stop, hide)
         }
     });
+    if start_timer {
+        SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, None);
+    }
+    if stop_timer {
+        KillTimer(hwnd, TIMER_ID);
+    }
+    if hide_window {
+        ShowWindow(hwnd, SW_HIDE);
+    }
 }
 
 unsafe fn is_shell_drag_active(
@@ -371,6 +376,17 @@ unsafe fn show_pill_near_bottom_right(hwnd: HWND, pt: POINT, pill_w: i32, pill_h
     UpdateWindow(hwnd);
 }
 
+enum TimerAction {
+    None,
+    Show {
+        pos: POINT,
+        pill_w: i32,
+        pill_h: i32,
+    },
+    Hide,
+    Repaint,
+}
+
 unsafe fn on_timer(hwnd: HWND) {
     if !ENABLED.load(Ordering::SeqCst) {
         sync_timer(hwnd, false);
@@ -380,33 +396,62 @@ unsafe fn on_timer(hwnd: HWND) {
     let mut cur_pos: POINT = zeroed();
     GetCursorPos(&mut cur_pos);
 
-    WATCH_STATE.with(|cell| {
+    let (was_visible, was_down, press_pos, press_hwnd, press_root) = WATCH_STATE.with(|cell| {
+        let st = cell.borrow();
+        (
+            st.visible,
+            st.was_down,
+            st.press_pos,
+            st.press_hwnd,
+            st.press_root,
+        )
+    });
+
+    let mut now_hovered = false;
+    if was_visible {
+        let mut rect: RECT = zeroed();
+        now_hovered =
+            GetWindowRect(hwnd, &mut rect) != FALSE && PtInRect(&rect, cur_pos) != FALSE;
+    }
+
+    let (new_press_hwnd, new_press_root) = if is_down && !was_down {
+        let ph = WindowFromPoint(cur_pos);
+        let pr = if !ph.is_null() {
+            GetAncestor(ph, GA_ROOT)
+        } else {
+            null_mut()
+        };
+        (ph, pr)
+    } else {
+        (null_mut(), null_mut())
+    };
+
+    let should_show = is_down
+        && was_down
+        && !was_visible
+        && is_shell_drag_active(hwnd, press_pos, cur_pos, press_hwnd, press_root);
+
+    let action = WATCH_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
-        if st.visible {
-            let mut rect: RECT = zeroed();
-            let now_hovered =
-                GetWindowRect(hwnd, &mut rect) != FALSE && PtInRect(&rect, cur_pos) != FALSE;
-            if now_hovered != st.hovered {
-                st.hovered = now_hovered;
-                InvalidateRect(hwnd, null(), TRUE);
-            }
+        let mut action = TimerAction::None;
+        if st.visible && now_hovered != st.hovered {
+            st.hovered = now_hovered;
+            action = TimerAction::Repaint;
         }
         if is_down {
             st.release_ticks = 0;
             if !st.was_down {
                 st.was_down = true;
                 st.press_pos = cur_pos;
-                st.press_hwnd = WindowFromPoint(cur_pos);
-                st.press_root = if !st.press_hwnd.is_null() {
-                    GetAncestor(st.press_hwnd, GA_ROOT)
-                } else {
-                    null_mut()
-                };
-            } else if !st.visible
-                && is_shell_drag_active(hwnd, st.press_pos, cur_pos, st.press_hwnd, st.press_root)
-            {
-                show_pill_near_bottom_right(hwnd, cur_pos, st.pill_width, st.pill_height);
+                st.press_hwnd = new_press_hwnd;
+                st.press_root = new_press_root;
+            } else if !st.visible && should_show {
                 st.visible = true;
+                action = TimerAction::Show {
+                    pos: cur_pos,
+                    pill_w: st.pill_width,
+                    pill_h: st.pill_height,
+                };
             }
         } else {
             st.was_down = false;
@@ -415,14 +460,32 @@ unsafe fn on_timer(hwnd: HWND) {
             if st.visible {
                 st.release_ticks = st.release_ticks.saturating_add(1);
                 if st.release_ticks >= 4 {
-                    ShowWindow(hwnd, SW_HIDE);
                     st.visible = false;
                     st.hovered = false;
                     st.release_ticks = 0;
+                    action = TimerAction::Hide;
                 }
             }
         }
+        action
     });
+
+    match action {
+        TimerAction::None => {}
+        TimerAction::Show {
+            pos,
+            pill_w,
+            pill_h,
+        } => {
+            show_pill_near_bottom_right(hwnd, pos, pill_w, pill_h);
+        }
+        TimerAction::Hide => {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        TimerAction::Repaint => {
+            InvalidateRect(hwnd, null(), TRUE);
+        }
+    }
 }
 
 unsafe fn on_drop_files(hwnd: HWND, hdrop: HDROP) {
@@ -443,15 +506,17 @@ unsafe fn on_drop_files(hwnd: HWND, hdrop: HDROP) {
         }
     }
     DragFinish(hdrop);
-    WATCH_STATE.with(|cell| {
+    let hide_window = WATCH_STATE.with(|cell| {
         let mut st = cell.borrow_mut();
-        if st.visible {
-            ShowWindow(hwnd, SW_HIDE);
-            st.visible = false;
-            st.hovered = false;
-            st.release_ticks = 0;
-        }
+        let was_visible = st.visible;
+        st.visible = false;
+        st.hovered = false;
+        st.release_ticks = 0;
+        was_visible
     });
+    if hide_window {
+        ShowWindow(hwnd, SW_HIDE);
+    }
     if !paths.is_empty() {
         crate::ui_cm_interface::send_remote_drop_files(0, paths);
     }
@@ -521,7 +586,7 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_SYNC_ENABLED => {
             sync_timer(hwnd, wparam != 0);
             0
@@ -536,22 +601,29 @@ unsafe extern "system" fn wnd_proc(
             on_drop_files(hwnd, wparam as HDROP);
             0
         }
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             on_paint(hwnd);
             0
         }
         WM_DESTROY => {
-            WATCH_STATE.with(|cell| {
+            let font = WATCH_STATE.with(|cell| {
                 let mut st = cell.borrow_mut();
-                if !st.font.is_null() {
-                    DeleteObject(st.font as HGDIOBJ);
-                    st.font = null_mut();
-                }
+                std::mem::replace(&mut st.font, null_mut())
             });
+            if !font.is_null() {
+                DeleteObject(font as HGDIOBJ);
+            }
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    })) {
+        Ok(res) => res,
+        Err(_) => {
+            log::error!("Unexpected panic in Windows remote drop sender wnd_proc");
+            0
+        }
     }
 }
 

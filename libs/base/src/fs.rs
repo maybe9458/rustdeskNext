@@ -1,6 +1,7 @@
 #[cfg(windows)]
 use std::os::windows::prelude::*;
 use std::{
+    collections::VecDeque,
     fmt::{Debug, Display},
     io::Cursor,
     path::{Path, PathBuf},
@@ -460,7 +461,15 @@ pub struct TransferJob {
     digest: FileDigest,
     #[serde(skip)]
     download: Option<download::DownloadState>,
+    #[serde(skip)]
+    block_ack_enabled: bool,
+    #[serde(skip)]
+    next_blk_id: u32,
+    #[serde(skip)]
+    pending_acks: VecDeque<(u32, u64, u64)>,
 }
+
+const MAX_IN_FLIGHT_BLOCKS: usize = 2;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct TransferJobMeta {
@@ -855,6 +864,7 @@ impl TransferJob {
         self.is_last_job = true;
         self.is_resume = true;
         self.awaiting_resume_digest = false;
+        self.pending_acks.clear();
         self.data_stream = None;
         if let Some(download) = self.download.as_mut() {
             download.confirmation = None;
@@ -869,6 +879,34 @@ impl TransferJob {
             .take(self.file_num.max(0) as usize)
             .map(|file| file.size)
             .sum();
+    }
+
+    fn alloc_blk_id(&mut self) -> u32 {
+        self.next_blk_id = self.next_blk_id.wrapping_add(1);
+        if self.next_blk_id == 0 {
+            self.next_blk_id = 1;
+        }
+        self.next_blk_id
+    }
+
+    pub fn on_block_ack(&mut self, blk_id: u32) -> bool {
+        if blk_id == 0 {
+            self.block_ack_enabled = true;
+            return false;
+        }
+        self.block_ack_enabled = true;
+        let mut acked_any = false;
+        while let Some(&(front_id, uncomp_len, wire_len)) = self.pending_acks.front() {
+            if blk_id.wrapping_sub(front_id) < (u32::MAX / 2) {
+                self.pending_acks.pop_front();
+                self.finished_size += uncomp_len;
+                self.transferred += wire_len;
+                acked_any = true;
+            } else {
+                break;
+            }
+        }
+        acked_any
     }
 
     pub async fn write(&mut self, block: FileTransferBlock) -> ResultType<()> {
@@ -1064,6 +1102,9 @@ impl TransferJob {
             if self.enable_overwrite_detection && !self.file_confirmed() {
                 return Ok(None);
             }
+            if self.block_ack_enabled && self.pending_acks.len() >= MAX_IN_FLIGHT_BLOCKS {
+                return Ok(None);
+            }
         }
 
         let file_num = self.file_num as usize;
@@ -1115,6 +1156,7 @@ impl TransferJob {
             }
         }
         unsafe { buf.set_len(offset) };
+        let mut blk_id = 0;
         if offset == 0 {
             #[cfg(any(target_os = "android", all(test, unix)))]
             if self.is_document() {
@@ -1128,8 +1170,11 @@ impl TransferJob {
             self.data_stream = None;
             self.file_confirmed = false;
             self.file_is_waiting = false;
+            if self.block_ack_enabled && self.r#type == JobType::Generic {
+                blk_id = self.alloc_blk_id();
+                self.pending_acks.push_back((blk_id, 0, 0));
+            }
         } else {
-            self.finished_size += offset as u64;
             if matches!(self.data_source, DataSource::FilePath(_)) && !is_compressed_file(name) {
                 let tmp = compress(&buf);
                 if tmp.len() < buf.len() {
@@ -1137,13 +1182,21 @@ impl TransferJob {
                     compressed = true;
                 }
             }
-            self.transferred += buf.len() as u64;
+            if self.block_ack_enabled && self.r#type == JobType::Generic {
+                blk_id = self.alloc_blk_id();
+                self.pending_acks
+                    .push_back((blk_id, offset as u64, buf.len() as u64));
+            } else {
+                self.finished_size += offset as u64;
+                self.transferred += buf.len() as u64;
+            }
         }
         Ok(Some(FileTransferBlock {
             id: self.id,
             file_num: file_num as _,
             data: buf.into(),
             compressed,
+            blk_id,
             ..Default::default()
         }))
     }
@@ -1221,6 +1274,9 @@ impl TransferJob {
     /// 1. Files are not waiting for confirmation by peers.
     #[inline]
     pub fn job_completed(&self) -> bool {
+        if self.block_ack_enabled && !self.pending_acks.is_empty() {
+            return false;
+        }
         // has no error, Condition 2
         !self.enable_overwrite_detection || (!self.file_confirmed && !self.file_is_waiting)
     }
@@ -1395,6 +1451,20 @@ pub fn new_dir(id: i32, path: String, files: Vec<FileEntry>) -> Message {
 pub fn new_block(block: FileTransferBlock) -> Message {
     let mut resp = FileResponse::new();
     resp.set_block(block);
+    let mut msg_out = Message::new();
+    msg_out.set_file_response(resp);
+    msg_out
+}
+
+#[inline]
+pub fn new_block_ack(id: i32, file_num: i32, blk_id: u32) -> Message {
+    let mut resp = FileResponse::new();
+    resp.set_block_ack(FileTransferBlockAck {
+        id,
+        file_num,
+        blk_id,
+        ..Default::default()
+    });
     let mut msg_out = Message::new();
     msg_out.set_file_response(resp);
     msg_out
@@ -2083,5 +2153,83 @@ mod tests {
             }
             _ => panic!("expected resumable digest confirmation"),
         }
+    }
+
+    #[tokio::test]
+    async fn block_ack_window_paces_reads_and_ignores_stale_acks_after_pause() {
+        let dir = TestTempDir::new("block-ack");
+        std::fs::create_dir_all(&dir.path).unwrap();
+        let file_path = dir.path.join("payload.bin");
+        let file_size = 512 * 1024;
+        std::fs::write(&file_path, vec![0x5Au8; file_size]).unwrap();
+
+        let mut job = TransferJob::new_read(
+            7,
+            JobType::Generic,
+            ":desktop:payload.bin".to_string(),
+            DataSource::FilePath(file_path),
+            0,
+            true,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(!job.on_block_ack(0));
+        job.open_data_stream().await.unwrap();
+        job.set_file_confirmed(true);
+
+        // Window caps unacked blocks to MAX_IN_FLIGHT_BLOCKS and does not advance finished_size early.
+        let mut blk_ids = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT_BLOCKS {
+            let blk = job.read().await.unwrap().expect("expected block");
+            assert!(blk.blk_id > 0);
+            blk_ids.push(blk.blk_id);
+        }
+        assert!(job.read().await.unwrap().is_none());
+        assert!(!job.job_completed());
+        assert_eq!(job.finished_size(), 0);
+
+        // ACKing the first block advances finished_size by exactly one block and reopens one slot.
+        assert!(job.on_block_ack(blk_ids[0]));
+        assert_eq!(job.finished_size(), 128 * 1024);
+
+        // Pause clears pending_acks and keeps next_blk_id monotonic so stale ACKs are ignored.
+        job.pause_for_resume();
+        for &stale_id in &blk_ids[1..] {
+            assert!(!job.on_block_ack(stale_id));
+        }
+        assert_eq!(job.finished_size(), 0);
+
+        // Resume at offset 128 KB starts cleanly with a higher blk_id and holds job_completed until final ACK.
+        job.is_last_job = false;
+        let req = FileTransferSendConfirmRequest {
+            id: 7,
+            file_num: 0,
+            union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(
+                128 * 1024,
+            )),
+            ..Default::default()
+        };
+        job.confirm(&req).await;
+        assert_eq!(job.finished_size(), 128 * 1024);
+
+        let next_blk = job.read().await.unwrap().expect("expected resumed block");
+        assert!(next_blk.blk_id > *blk_ids.last().unwrap());
+        assert_eq!(job.finished_size(), 128 * 1024);
+        assert!(job.on_block_ack(next_blk.blk_id));
+        assert_eq!(job.finished_size(), 256 * 1024);
+
+        // Drain remaining blocks + EOF block.
+        let mut last_id = next_blk.blk_id;
+        loop {
+            while let Some(blk) = job.read().await.unwrap() {
+                last_id = blk.blk_id;
+            }
+            if job.job_completed() {
+                break;
+            }
+            assert!(job.on_block_ack(last_id));
+        }
+        assert_eq!(job.finished_size(), file_size as u64);
     }
 }

@@ -1151,6 +1151,11 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::ResumeJob((id, is_remote)) => {
                 self.last_update_jobs_status.1.remove(&id);
+                if !self.read_jobs.iter().any(|j| !j.is_last_job && j.id != id)
+                    && !self.write_jobs.iter().any(|j| !j.is_last_job && j.id != id)
+                {
+                    self.last_update_jobs_status.0 = Instant::now();
+                }
                 if is_remote {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
                         job.is_last_job = false;
@@ -1257,6 +1262,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         };
                         job.awaiting_resume_digest = false;
                         job.confirm(&req).await;
+                        if need_override {
+                            allow_err!(peer.send(&fs::new_block_ack(id, -1, 0)).await);
+                        }
                         file_action.set_send_confirm(req);
                         msg.set_file_action(file_action);
                         allow_err!(peer.send(&msg).await);
@@ -2137,7 +2145,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         Some(file_response::Union::Digest(digest)) => {
                             if digest.is_upload {
                                 if let Some(job) = fs::get_job(digest.id, &mut self.read_jobs) {
-                                    if job.is_last_job {
+                                    if job.is_last_job
+                                        || !job.file_is_waiting()
+                                        || job.file_num() != digest.file_num
+                                    {
                                         return true;
                                     }
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
@@ -2173,6 +2184,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                                     self.last_update_jobs_status
                                                         .1
                                                         .insert(digest.id, job.transferred());
+                                                    self.handler.job_progress(
+                                                        digest.id,
+                                                        job.file_num() - 1,
+                                                        0.0,
+                                                        job.finished_size() as f64,
+                                                    );
                                                 }
                                                 let msg = new_send_confirm(req);
                                                 allow_err!(peer.send(&msg).await);
@@ -2271,6 +2288,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                                                         .saturating_add(u64::from(offset)),
                                                                 );
                                                             }
+                                                            if overwrite {
+                                                                allow_err!(
+                                                                    peer.send(&fs::new_block_ack(
+                                                                        digest.id, -1, 0
+                                                                    ))
+                                                                    .await
+                                                                );
+                                                            }
                                                             let msg = new_send_confirm(req);
                                                             allow_err!(peer.send(&msg).await);
                                                         } else {
@@ -2291,6 +2316,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                                         ..Default::default()
                                                     };
                                                         job.awaiting_resume_digest = false;
+                                                        allow_err!(
+                                                            peer.send(&fs::new_block_ack(
+                                                                digest.id, -1, 0
+                                                            ))
+                                                            .await
+                                                        );
                                                         // This did not approve replacing an existing local file.
                                                         let msg = new_send_confirm(req);
                                                         allow_err!(peer.send(&msg).await);
@@ -2313,20 +2344,41 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Block(block)) => {
                             let id = block.id;
+                            let file_num = block.file_num;
+                            let blk_id = block.blk_id;
                             let mut write_error = None;
+                            let mut should_ack = false;
                             if let Some(job) = fs::get_job(block.id, &mut self.write_jobs) {
                                 if job.is_last_job || job.awaiting_resume_digest {
                                     return true;
                                 }
                                 let result = job.write(block).await;
                                 if job.r#type == fs::JobType::Generic {
-                                    write_error = result.err().map(|err| err.to_string());
+                                    match result {
+                                        Ok(()) => {
+                                            should_ack = blk_id > 0;
+                                        }
+                                        Err(err) => {
+                                            write_error = Some(err.to_string());
+                                        }
+                                    }
                                     self.update_jobs_status();
                                 }
+                            }
+                            if should_ack {
+                                allow_err!(peer.send(&fs::new_block_ack(id, file_num, blk_id)).await);
                             }
                             if let Some(err) = write_error {
                                 self.cancel_transfer_job(id, peer).await;
                                 self.handle_job_status(id, -1, Some(err));
+                            }
+                        }
+                        Some(file_response::Union::BlockAck(ack)) => {
+                            let should_update = fs::get_job(ack.id, &mut self.read_jobs)
+                                .map(|job| !job.is_last_job && job.on_block_ack(ack.blk_id))
+                                .unwrap_or(false);
+                            if should_update {
+                                self.update_jobs_status();
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
@@ -2699,7 +2751,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     },
                     Some(file_action::Union::SendConfirm(c)) => {
                         if let Some(job) = fs::get_job(c.id, &mut self.read_jobs) {
-                            if !job.is_last_job {
+                            if !job.is_last_job && job.file_is_waiting() {
                                 job.confirm(&c).await;
                             }
                         }
