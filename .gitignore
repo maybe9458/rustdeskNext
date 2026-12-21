@@ -80,3 +80,5 @@ flutter/web/
 .worktrees/
 # Local analysis notes
 /md/
+# Standalone closed-source P2P component
+/nextp2p/

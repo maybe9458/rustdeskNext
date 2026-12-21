@@ -853,5 +853,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Pause", "暫停"),
         ("Drop files here to send to controller", "把檔案拖到這兒，即可傳送給主控端"),
         ("Saved to desktop", "已儲存到桌面"),
+        ("Export P2P log", "匯出 P2P 日誌"),
+        ("Export P2P diagnostic log", "匯出 P2P 連線診斷日誌"),
+        ("P2P log exported", "P2P 日誌已匯出"),
+        ("Failed to export P2P log", "匯出 P2P 日誌失敗"),
     ].iter().cloned().collect();
 }

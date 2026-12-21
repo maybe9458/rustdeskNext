@@ -64,7 +64,7 @@ mod whiteboard;
 mod updater;
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-mod easytier_fallback;
+mod p2p_fallback;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod network_monitor;
 mod rustdesknext_defaults;

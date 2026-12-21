@@ -662,7 +662,7 @@ def build_flutter_deb(version, features):
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('flutter build linux --release')
-    bundle_linux_easytier(flutter_build_dir)
+    bundle_linux_nextp2p(flutter_build_dir)
     system2('mkdir -p tmpdeb/usr/bin/')
     system2('mkdir -p tmpdeb/usr/share/rustdesk')
     system2('mkdir -p tmpdeb/usr/share/rustdesk/files/systemd/')
@@ -767,7 +767,7 @@ def build_deb_from_folder(version, binary_folder):
     system2('rm tmpdeb/usr/bin/rustdesk || true')
     system2(
         f'cp -r ../{binary_folder}/* tmpdeb/usr/share/rustdesk/')
-    bundle_linux_easytier('tmpdeb/usr/share/rustdesk')
+    bundle_linux_nextp2p('tmpdeb/usr/share/rustdesk')
     system2(
         'cp ../res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/')
     system2(
@@ -828,76 +828,71 @@ def build_deb_from_folder(version, binary_folder):
     os.chdir("..")
 
 
-def bundle_linux_easytier(destination):
-    version = "2.7.1"
-    archives = {
-        "amd64": ("x86_64", "8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a"),
-        "arm64": ("aarch64", "7f4d78aefe7437d7f213089ac7184988665e9c4d1ff163b8ad08637c1c88bb0a"),
-        "armhf": ("armv7hf", "175e5c3cdc58fc5901aad2920f62217c32fe65341ff3201a6eced6474e9d2d59"),
-    }
-    architecture = os.environ.get("DEB_ARCH")
-    if not architecture:
-        machine = platform.machine().lower()
-        architecture = {
-            "x86_64": "amd64",
-            "aarch64": "arm64",
-            "arm64": "arm64",
-            "armv7l": "armhf",
-        }.get(machine, machine)
-    if architecture not in archives:
-        raise ValueError(f"EasyTier Linux archive is unavailable for {architecture}")
+def resolve_nextp2p_binary(binary_name):
+    explicit = os.environ.get("NEXTP2P_BIN", "").strip()
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            raise FileNotFoundError(f"NEXTP2P_BIN not found: {path}")
+        return path
 
-    release_arch, expected_hash = archives[architecture]
-    archive_dir = f"easytier-linux-{release_arch}"
-    archive_name = f"{archive_dir}-v{version}.zip"
-    repo = "https://github.com/EasyTier/EasyTier"
-    with urllib.request.urlopen(f"{repo}/releases/download/v{version}/{archive_name}", timeout=60) as response:
-        archive_bytes = response.read()
-    if hashlib.sha256(archive_bytes).hexdigest() != expected_hash:
-        raise ValueError(f"Invalid EasyTier archive SHA-256: {archive_name}")
+    download_url = os.environ.get("NEXTP2P_URL", "").strip()
+    if download_url:
+        expected_hash = os.environ.get("NEXTP2P_SHA256", "").strip().lower()
+        with urllib.request.urlopen(download_url, timeout=60) as response:
+            data = response.read()
+        if expected_hash and hashlib.sha256(data).hexdigest().lower() != expected_hash:
+            raise ValueError(f"Invalid nextp2p SHA-256 from {download_url}")
+        cache_dir = Path(REPO_ROOT) / "target" / "nextp2p-download"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        out = cache_dir / binary_name
+        out.write_bytes(data)
+        return out
 
-    destination = Path(destination)
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-        for name in ("easytier-core", "easytier-cli"):
-            executable = destination / name
-            with archive.open(f"{archive_dir}/{name}") as source, executable.open("wb") as target:
-                shutil.copyfileobj(source, target)
-            executable.chmod(0o755)
+    manifest = Path(REPO_ROOT) / "nextp2p" / "Cargo.toml"
+    if manifest.is_file():
+        subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--release",
+                "--manifest-path",
+                str(manifest),
+                "--bin",
+                "nextp2p",
+            ],
+            check=True,
+        )
+        built = Path(REPO_ROOT) / "nextp2p" / "target" / "release" / binary_name
+        if built.is_file():
+            return built
+        raise FileNotFoundError(f"Built nextp2p binary not found at {built}")
 
-    license_url = f"https://raw.githubusercontent.com/EasyTier/EasyTier/v{version}/LICENSE"
-    with urllib.request.urlopen(license_url, timeout=60) as response:
-        (destination / "EasyTier-LICENSE.txt").write_bytes(response.read())
+    if os.environ.get("REQUIRE_NEXTP2P", "").strip() in ("1", "true", "TRUE"):
+        raise FileNotFoundError(
+            "nextp2p source/binary missing; set NEXTP2P_BIN or NEXTP2P_URL or place nextp2p/ locally"
+        )
+    print("WARNING: nextp2p helper not found; skipping bundling (set NEXTP2P_BIN to bundle prebuilt binary)")
+    return None
 
 
-def bundle_macos_easytier(app_path, architecture):
-    version = "2.7.1"
-    archives = {
-        "x86_64": ("x86_64", "26693f4aa684b4420c04dccfe282120df670dcb1100ead4ad82fe09c1a93ce15"),
-        "arm64": ("aarch64", "3a1f660237de475cba4a9644b95e04469c4f78c617c9a68e9cd7f41d9706f94d"),
-    }
-    release_arch, expected_hash = archives[architecture]
-    archive_dir = f"easytier-macos-{release_arch}"
-    archive_name = f"{archive_dir}-v{version}.zip"
-    repo = "https://github.com/EasyTier/EasyTier"
-    with urllib.request.urlopen(f"{repo}/releases/download/v{version}/{archive_name}", timeout=60) as response:
-        archive_bytes = response.read()
-    if hashlib.sha256(archive_bytes).hexdigest() != expected_hash:
-        raise ValueError(f"Invalid EasyTier archive SHA-256: {archive_name}")
+def bundle_linux_nextp2p(destination):
+    src = resolve_nextp2p_binary("nextp2p")
+    if not src:
+        return
+    dst = Path(destination) / "nextp2p"
+    shutil.copy2(src, dst)
+    dst.chmod(0o755)
 
-    contents = Path(app_path) / "Contents"
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-        for name in ("easytier-core", "easytier-cli"):
-            executable = contents / "MacOS" / name
-            with archive.open(f"{archive_dir}/{name}") as source, executable.open("wb") as target:
-                shutil.copyfileobj(source, target)
-            executable.chmod(0o755)
-            subprocess.run(["codesign", "--force", "--sign", "-", str(executable)], check=True)
 
-    license_url = f"https://raw.githubusercontent.com/EasyTier/EasyTier/v{version}/LICENSE"
-    resources = contents / "Resources"
-    resources.mkdir(exist_ok=True)
-    with urllib.request.urlopen(license_url, timeout=60) as response:
-        (resources / "EasyTier-LICENSE.txt").write_bytes(response.read())
+def bundle_macos_nextp2p(app_path):
+    src = resolve_nextp2p_binary("nextp2p")
+    if not src:
+        return
+    dst = Path(app_path) / "Contents" / "MacOS" / "nextp2p"
+    shutil.copy2(src, dst)
+    dst.chmod(0o755)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(dst)], check=True)
 
 
 def build_flutter_dmg(version, features):
@@ -918,7 +913,7 @@ def build_flutter_dmg(version, features):
     app_path = './build/macos/Build/Products/Release/RustDesk.app'
     service_path = f'{app_path}/Contents/MacOS/service'
     system2(f'cp -f ../target/release/service "{service_path}"')
-    bundle_macos_easytier(app_path, mac_arch)
+    bundle_macos_nextp2p(app_path)
     # Adding executables changes the bundle after Xcode signs it.
     system2(f'codesign --force --sign - "{service_path}"')
     system2(f'codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "{app_path}"')
@@ -937,7 +932,7 @@ def build_flutter_arch_manjaro(version, features):
     ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('flutter build linux --release')
-    bundle_linux_easytier(flutter_build_dir)
+    bundle_linux_nextp2p(flutter_build_dir)
     system2(f'strip {flutter_build_dir}/lib/librustdesk.so')
     # PKGBUILD installs the library from third_party/libdrmtap/build-pkg.
     if 'drm' in features.split(','):
@@ -946,43 +941,11 @@ def build_flutter_arch_manjaro(version, features):
     system2('HBB=`pwd`/.. FLUTTER=1 makepkg -f')
 
 
-def bundle_windows_easytier(destination, architecture):
-    version = "2.7.1"
-    archives = {
-        "x64": ("x86_64", "6279ce18906f345345780b2f0c507125fcae861a54c45cc62efe58d5312de46b"),
-        "arm64": ("arm64", "5f6f72024df93c17fa98719569b769298cb72cf528e74378f343ac4d136a4003"),
-    }
-    release_arch, expected_hash = archives[architecture]
-    archive_name = f"easytier-windows-{release_arch}-v{version}.zip"
-    repo = "https://github.com/EasyTier/EasyTier"
-    required_files = {"easytier-core.exe", "easytier-cli.exe", "wintun.dll"}
-    destination = Path(destination)
-
-    with urllib.request.urlopen(f"{repo}/releases/download/v{version}/{archive_name}", timeout=60) as response:
-        archive_bytes = response.read()
-    if hashlib.sha256(archive_bytes).hexdigest() != expected_hash:
-        raise ValueError(f"Invalid EasyTier archive SHA-256: {archive_name}")
-
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-        files = {}
-        for entry in archive.infolist():
-            name = pathlib.PurePosixPath(entry.filename).name
-            if entry.is_dir() or (name not in required_files and not name.endswith((".dll", ".sys"))):
-                continue
-            if name in files:
-                raise ValueError(f"Multiple copies of {name} in {archive_name}")
-            files[name] = entry
-        missing = required_files - files.keys()
-        if missing:
-            raise ValueError(f"Missing EasyTier files in {archive_name}: {', '.join(sorted(missing))}")
-
-        license_url = f"https://raw.githubusercontent.com/EasyTier/EasyTier/v{version}/LICENSE"
-        with urllib.request.urlopen(license_url, timeout=60) as response:
-            license_text = response.read()
-        for name, entry in files.items():
-            with archive.open(entry) as source, (destination / name).open("wb") as target:
-                shutil.copyfileobj(source, target)
-        (destination / "EasyTier-LICENSE.txt").write_bytes(license_text)
+def bundle_windows_nextp2p(destination):
+    src = resolve_nextp2p_binary("nextp2p.exe")
+    if not src:
+        return
+    shutil.copy2(src, Path(destination) / "nextp2p.exe")
 
 
 def build_flutter_windows(version, features, skip_portable_pack, portable):
@@ -996,7 +959,7 @@ def build_flutter_windows(version, features, skip_portable_pack, portable):
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
-    bundle_windows_easytier(flutter_build_dir_2, win_arch)
+    bundle_windows_nextp2p(flutter_build_dir_2)
     if skip_portable_pack:
         return
     os.chdir('libs/portable')
@@ -1182,7 +1145,7 @@ def main():
                 system2('mkdir -p tmpdeb/usr/share/rustdesk')
                 system2('mv tmpdeb/usr/bin/rustdesk tmpdeb/usr/share/rustdesk/')
                 system2('cp libsciter-gtk.so tmpdeb/usr/share/rustdesk/')
-                bundle_linux_easytier('tmpdeb/usr/share/rustdesk')
+                bundle_linux_nextp2p('tmpdeb/usr/share/rustdesk')
                 md5_file_folder("tmpdeb/")
                 system2('dpkg-deb -b tmpdeb rustdesk.deb; /bin/rm -rf tmpdeb/')
                 os.rename('rustdesk.deb', 'rustdesk-%s.deb' % version)

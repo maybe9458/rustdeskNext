@@ -1013,6 +1013,10 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 pub fn main_get_option(key: String) -> String {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if key == "runtime-p2p-diag-log" {
+        return crate::p2p_fallback::export_diag_log();
+    }
     get_option(key)
 }
 
@@ -1241,7 +1245,7 @@ pub fn main_http_request(url: String, method: String, body: Option<String>, head
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     if key == "runtime-udp-nat-type" {
-        return SyncReturn(crate::easytier_fallback::local_nat_type().to_owned());
+        return SyncReturn(crate::p2p_fallback::local_nat_type().to_owned());
     }
     SyncReturn(get_local_option(key))
 }

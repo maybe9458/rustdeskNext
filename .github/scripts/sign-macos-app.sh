@@ -28,7 +28,7 @@ if [[ -d "$frameworks_path" ]]; then
   done < <(find "$frameworks_path" -depth -type d -name '*.framework' -print0)
 fi
 
-for executable in service easytier-core easytier-cli; do
+for executable in service nextp2p; do
   code="$app_path/Contents/MacOS/$executable"
   if [[ -f "$code" ]]; then
     codesign "${sign_args[@]}" "$code"

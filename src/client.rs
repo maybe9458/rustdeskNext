@@ -390,7 +390,7 @@ impl Client {
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {
             Err(err) => {
                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-                if err.is::<crate::easytier_fallback::NativeDirectUnavailable>() {
+                if err.is::<crate::p2p_fallback::NativeDirectUnavailable>() {
                     return Err(err);
                 }
                 let err_str = err.to_string();
@@ -1351,7 +1351,7 @@ impl Client {
             interface.update_direct(Some(false));
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             if conn_type == ConnType::DEFAULT_CONN && !interface.is_force_relay() {
-                return Err(crate::easytier_fallback::NativeDirectUnavailable {
+                return Err(crate::p2p_fallback::NativeDirectUnavailable {
                     signed_peer: signed_id_pk,
                     rendezvous_server: rendezvous_server.to_owned(),
                 }

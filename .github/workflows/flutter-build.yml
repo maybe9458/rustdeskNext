@@ -346,7 +346,14 @@ jobs:
         run: echo "SODIUM_LIB_DIR=$VCPKG_ROOT/installed/${{ matrix.job.vcpkg-triplet }}/lib" >> "$GITHUB_ENV"
 
       - name: Build rustdesk
+        env:
+          NEXTP2P_BASE_URL: ${{ secrets.NEXTP2P_BASE_URL }}
         run: |
+          if ("${{ matrix.job.target }}" -eq "x86_64-pc-windows-msvc" -and $env:NEXTP2P_BASE_URL) {
+            $env:NEXTP2P_URL = "$($env:NEXTP2P_BASE_URL.TrimEnd('/'))/nextp2p-x86_64-pc-windows-msvc.exe"
+            $env:NEXTP2P_SHA256 = "e666d5bab278efd8e023685133b8e2014bc29b4a5a37ce0ef56c3b6a123774ba"
+            $env:REQUIRE_NEXTP2P = "1"
+          }
           # Windows: build RustDesk
           # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
@@ -1112,6 +1119,8 @@ jobs:
           rustc -V
 
       - name: Build rustdesk
+        env:
+          NEXTP2P_BASE_URL: ${{ secrets.NEXTP2P_BASE_URL }}
         run: |
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
             MIN_MACOS_VERSION="12.3"
@@ -1120,6 +1129,20 @@ jobs:
             sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
+            case "${{ matrix.job.target }}" in
+              x86_64-apple-darwin)
+                export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-apple-darwin"
+                export NEXTP2P_SHA256="127fb2774882911a9804f9a3276dfa98ffb83aac6bedfd08aded4ea8614d7b41"
+                export REQUIRE_NEXTP2P="1"
+                ;;
+              aarch64-apple-darwin)
+                export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-aarch64-apple-darwin"
+                export NEXTP2P_SHA256="14cfa39686f0de2a643009ac84132ba2dcc359d172e4562cef133bd79b310225"
+                export REQUIRE_NEXTP2P="1"
+                ;;
+            esac
           fi
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
 
@@ -2067,6 +2090,19 @@ jobs:
           PY
         shell: bash
 
+      - name: Fetch nextp2p binary (x86_64)
+        if: matrix.job.arch == 'x86_64'
+        env:
+          NEXTP2P_BASE_URL: ${{ secrets.NEXTP2P_BASE_URL }}
+        run: |
+          if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
+            mkdir -p target/nextp2p-download
+            curl -fsSL "${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-unknown-linux-gnu" -o target/nextp2p-download/nextp2p
+            echo "51f5950f6797d954cc66804a865eb670c319a1df6976ef504f0f394593cb0764  target/nextp2p-download/nextp2p" | sha256sum -c -
+            chmod 0755 target/nextp2p-download/nextp2p
+          fi
+        shell: bash
+
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
         name: Build rustdesk
         id: vcpkg
@@ -2207,6 +2243,10 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
+            if [ -x /workspace/target/nextp2p-download/nextp2p ]; then
+              export NEXTP2P_BIN=/workspace/target/nextp2p-download/nextp2p
+              export REQUIRE_NEXTP2P=1
+            fi
             python3 ./build.py --flutter --skip-cargo
             if [[ "${{ matrix.job.arch }}" == "x86_64" && "${{ inputs.upload-artifact }}" == "false" ]]; then
               pushd /workspace/flutter
@@ -2292,12 +2332,12 @@ jobs:
             exit 1
           fi
           rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
-          for helper in easytier-core easytier-cli; do
-            if [ ! -x "/tmp/deb/usr/share/rustdesk/$helper" ]; then
-              echo "::error::$deb is missing executable $helper"
+          if [ -n "${NEXTP2P_BIN:-}${NEXTP2P_URL:-}" ] || [ -x "target/nextp2p-download/nextp2p" ] || [ -f "nextp2p/Cargo.toml" ]; then
+            if [ ! -x "/tmp/deb/usr/share/rustdesk/nextp2p" ]; then
+              echo "::error::$deb is missing executable nextp2p"
               exit 1
             fi
-          done
+          fi
           if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so; then
             echo "::error::$deb was not built with the drm feature"
             exit 1

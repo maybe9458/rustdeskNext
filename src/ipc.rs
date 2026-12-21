@@ -1017,6 +1017,15 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "unlock-pin" {
                     value = Some(Config::get_unlock_pin());
+                } else if name == "nextp2p-diag-log" {
+                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                    {
+                        value = Some(crate::p2p_fallback::read_local_diag_log());
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+                    {
+                        value = None;
+                    }
                 } else {
                     value = None;
                 }

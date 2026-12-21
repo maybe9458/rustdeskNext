@@ -187,7 +187,7 @@ pub(crate) fn ensure_started() {
             if detector.observe(snapshot, Instant::now()) {
                 let gen = NETWORK_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
                 log::info!("Network change or recovery detected (gen={gen}), triggering reconnect");
-                crate::easytier_fallback::on_network_changed();
+                crate::p2p_fallback::on_network_changed();
                 if SERVER_RECONNECT_ENABLED.load(Ordering::Acquire) {
                     crate::RendezvousMediator::restart();
                     crate::test_nat_type();

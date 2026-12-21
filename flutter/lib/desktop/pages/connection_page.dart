@@ -2,8 +2,10 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -36,10 +38,38 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   final _svcStopped = Get.find<RxBool>(tag: 'stop-service');
   final _svcIsUsingPublicServer = true.obs;
   final _natType = 'detecting'.obs;
+  final _exportingP2pLog = false.obs;
   Timer? _updateTimer;
 
   double get em => 14.0;
   double? get height => bind.isIncomingOnly() ? null : em * 3;
+
+  Future<void> _exportP2pLog() async {
+    if (_exportingP2pLog.value) return;
+    _exportingP2pLog.value = true;
+    try {
+      final content = await bind.mainGetOption(key: 'runtime-p2p-diag-log');
+      final now = DateTime.now();
+      String two(int n) => n.toString().padLeft(2, '0');
+      final ts =
+          '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+      final outputFile = await FilePicker.platform.saveFile(
+        dialogTitle: translate('Export P2P log'),
+        fileName: 'nextp2p-log-$ts.txt',
+        allowedExtensions: ['txt', 'log'],
+        type: FileType.custom,
+      );
+      if (outputFile == null || outputFile.isEmpty) {
+        return;
+      }
+      await File(outputFile).writeAsString(content);
+      showToast('${translate('P2P log exported')}: $outputFile');
+    } catch (e) {
+      showToast('${translate('Failed to export P2P log')}: $e');
+    } finally {
+      _exportingP2pLog.value = false;
+    }
+  }
 
   void onUsePublicServerGuide() {
     const url = "https://rustdesk.com/pricing";
@@ -145,6 +175,37 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
               Expanded(
                 child: isOutgoingOnly ? const SizedBox.shrink() : basicWidget(),
               ),
+              Tooltip(
+                message: translate('Export P2P diagnostic log'),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: _exportingP2pLog.value ? null : _exportP2pLog,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      border:
+                          Border.all(color: Theme.of(context).dividerColor),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.download_outlined,
+                          size: 14,
+                          color: Theme.of(context).textTheme.bodyMedium?.color,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          translate('Export P2P log'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ).marginOnly(right: 10),
               Tooltip(
                 message: translate('Local UDP NAT type'),
                 child: Text(

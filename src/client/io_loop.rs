@@ -204,8 +204,8 @@ impl<T: InvokeUiSession> Remote<T> {
         )
         .await;
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        let (mut easytier_process, result) =
-            crate::easytier_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
+        let (mut fallback_process, result) =
+            crate::p2p_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
 
         match result {
             Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
@@ -228,7 +228,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Err(error) => {
                         self.handler.on_error(&error.to_string());
                         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-                        if let Some(process) = easytier_process.take() {
+                        if let Some(process) = fallback_process.take() {
                             process.shutdown().await;
                         }
                         self.handle_disconnected(round);
@@ -254,7 +254,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         tokio::time::sleep(KCP_CLOSE_REASON_FLUSH_DELAY).await;
                     }
                     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-                    if let Some(process) = easytier_process.take() {
+                    if let Some(process) = fallback_process.take() {
                         process.shutdown().await;
                     }
                     self.handle_disconnected(round);
@@ -490,7 +490,7 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         }
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        if let Some(process) = easytier_process.take() {
+        if let Some(process) = fallback_process.take() {
             process.shutdown().await;
         }
         self.handle_disconnected(round);

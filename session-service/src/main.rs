@@ -6,7 +6,6 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    net::Ipv4Addr,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -16,7 +15,6 @@ const OFFER_TTL: Duration = Duration::from_secs(40);
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
 const MAX_DEVICES: usize = 2048;
 const MAX_OFFERS: usize = 256;
-const FIRST_SUBNET: u32 = u32::from_be_bytes([10, 231, 0, 0]);
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 struct Device {
@@ -49,11 +47,9 @@ enum Action {
 #[derive(Clone, Serialize)]
 struct Offer {
     offer_id: String,
-    network_secret: String,
+    session_secret: String,
     initiator: Device,
     target: Device,
-    initiator_ip: Ipv4Addr,
-    target_ip: Ipv4Addr,
 }
 
 struct Pending {
@@ -66,7 +62,6 @@ struct Registry {
     devices: HashMap<Device, Instant>,
     replay: HashMap<(Device, String), Instant>,
     pending: HashMap<String, Pending>,
-    next_subnet: u16,
 }
 
 type Reply = Result<serde_json::Value, (u16, &'static str)>;
@@ -139,15 +134,11 @@ impl Registry {
                 {
                     return Err((429, "too_many_pending_sessions"));
                 }
-                let subnet = FIRST_SUBNET + u32::from(self.next_subnet) * 4;
-                self.next_subnet = (self.next_subnet + 1) % 16_384;
                 let offer = Offer {
                     offer_id: random_value::<16>()?,
-                    network_secret: random_value::<32>()?,
+                    session_secret: random_value::<32>()?,
                     initiator: device,
                     target,
-                    initiator_ip: Ipv4Addr::from(subnet + 1),
-                    target_ip: Ipv4Addr::from(subnet + 2),
                 };
                 self.pending.insert(
                     offer.offer_id.clone(),
@@ -192,7 +183,7 @@ fn handle(registry: &mut Registry, request: &mut Request) -> Reply {
     if request.url() == "/healthz" && request.method() == &Method::Get {
         return Ok(serde_json::json!({"status":"ok"}));
     }
-    if request.url() != "/v1/easytier" {
+    if request.url() != "/v1/nextp2p" {
         return Err((404, "not_found"));
     }
     if request.method() != &Method::Post {
@@ -303,7 +294,7 @@ mod tests {
             .handle(request(&a, &a_key, 2, "connect", target), now, 1000)
             .unwrap();
         assert_ne!(retry["offer_id"], offer["offer_id"]);
-        assert_ne!(retry["target_ip"], offer["target_ip"]);
+        assert_ne!(retry["session_secret"], offer["session_secret"]);
         let inbox = registry
             .handle(
                 request(&b, &b_key, 2, "poll", serde_json::Value::Null),
