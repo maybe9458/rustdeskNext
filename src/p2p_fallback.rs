@@ -1078,7 +1078,7 @@ async fn connect_transport(
                 .listen
                 .as_deref()
                 .ok_or_else(|| anyhow!("nextp2p ready event missing listen address"))
-                .and_then(|s| s.parse().context("invalid nextp2p listen address"))
+                .and_then(|s| s.parse::<SocketAddr>().context("invalid nextp2p listen address"))
             {
                 Ok(addr) if addr.ip().is_loopback() => addr,
                 Ok(_) => {
