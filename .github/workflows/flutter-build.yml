@@ -351,7 +351,7 @@ jobs:
         run: |
           if ("${{ matrix.job.target }}" -eq "x86_64-pc-windows-msvc" -and $env:NEXTP2P_BASE_URL) {
             $env:NEXTP2P_URL = "$($env:NEXTP2P_BASE_URL.TrimEnd('/'))/nextp2p-x86_64-pc-windows-msvc.exe"
-            $env:NEXTP2P_SHA256 = "e666d5bab278efd8e023685133b8e2014bc29b4a5a37ce0ef56c3b6a123774ba"
+            $env:NEXTP2P_SHA256 = "a1e62864a973734bed98fec7770545254b1de47e90113f4acee67c59ce102228"
             $env:REQUIRE_NEXTP2P = "1"
           }
           # Windows: build RustDesk
@@ -1134,12 +1134,12 @@ jobs:
             case "${{ matrix.job.target }}" in
               x86_64-apple-darwin)
                 export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-apple-darwin"
-                export NEXTP2P_SHA256="127fb2774882911a9804f9a3276dfa98ffb83aac6bedfd08aded4ea8614d7b41"
+                export NEXTP2P_SHA256="82959755c1a9ceadfeb827beafd2986002cef01b2f7cb66d6b7d1a0eb289ac81"
                 export REQUIRE_NEXTP2P="1"
                 ;;
               aarch64-apple-darwin)
                 export NEXTP2P_URL="${NEXTP2P_BASE_URL%/}/nextp2p-aarch64-apple-darwin"
-                export NEXTP2P_SHA256="14cfa39686f0de2a643009ac84132ba2dcc359d172e4562cef133bd79b310225"
+                export NEXTP2P_SHA256="052779c87141de8009cdc25e31e1e47bdec3b859771ffdea9b600289034b1c14"
                 export REQUIRE_NEXTP2P="1"
                 ;;
             esac
@@ -2098,7 +2098,7 @@ jobs:
           if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
             mkdir -p target/nextp2p-download
             curl -fsSL "${NEXTP2P_BASE_URL%/}/nextp2p-x86_64-unknown-linux-gnu" -o target/nextp2p-download/nextp2p
-            echo "51f5950f6797d954cc66804a865eb670c319a1df6976ef504f0f394593cb0764  target/nextp2p-download/nextp2p" | sha256sum -c -
+            echo "60924c1d42f49c8233b1cbb99ed51daafa9d83ecf925618ac6943dcb24d0151f  target/nextp2p-download/nextp2p" | sha256sum -c -
             chmod 0755 target/nextp2p-download/nextp2p
           fi
         shell: bash
