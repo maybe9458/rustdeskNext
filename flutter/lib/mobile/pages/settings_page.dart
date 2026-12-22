@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:get/get.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:settings_ui/settings_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -93,6 +96,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _fingerprint = "";
   var _buildDate = "";
   var _myId = "";
+  var _natType = "detecting";
+  var _exportingP2pLog = false;
   var _autoDisconnectTimeout = "";
   var _hideServer = false;
   var _hideProxy = false;
@@ -236,6 +241,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       if (_isUsingPublicServer != isUsingPublicServer) {
         update = true;
         _isUsingPublicServer = isUsingPublicServer;
+      }
+
+      if (isAndroid) {
+        final nat = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
+        if (nat.isNotEmpty && nat != _natType) {
+          update = true;
+          _natType = nat;
+        }
+        if (_natType == 'detecting') {
+          _pollNatType();
+        }
       }
 
       if (update) {
@@ -1096,6 +1112,31 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   child: Text(_myId),
                 ),
                 leading: Icon(Icons.perm_identity)),
+            if (isAndroid)
+              SettingsTile(
+                onPressed: (context) {
+                  final nat =
+                      bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
+                  if (nat.isNotEmpty) {
+                    setState(() => _natType = nat);
+                  }
+                },
+                title: Text(translate("Local UDP NAT type")),
+                value: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(_natType == 'detecting' || _natType == 'unknown'
+                      ? translate(_natType)
+                      : _natType),
+                ),
+                leading: Icon(Icons.router_outlined),
+              ),
+            if (isAndroid)
+              SettingsTile(
+                onPressed: (context) => _exportP2pLog(),
+                title: Text(translate("Export P2P log")),
+                description: Text(translate("Export P2P diagnostic log")),
+                leading: Icon(Icons.download_outlined),
+              ),
             SettingsTile(
               title: Text(translate("Privacy Statement")),
               onPressed: (context) =>
@@ -1107,6 +1148,50 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       ],
     );
     return settings;
+  }
+
+  Future<void> _pollNatType() async {
+    for (var i = 0; i < 6; i++) {
+      await Future.delayed(const Duration(seconds: 1));
+      if (!mounted || _natType != 'detecting') return;
+      final nat = bind.mainGetLocalOption(key: 'runtime-udp-nat-type');
+      if (nat.isNotEmpty && nat != _natType) {
+        setState(() => _natType = nat);
+        return;
+      }
+    }
+  }
+
+  Future<void> _exportP2pLog() async {
+    if (_exportingP2pLog) return;
+    _exportingP2pLog = true;
+    try {
+      final content = await bind.mainGetOption(key: 'runtime-p2p-diag-log');
+      await Clipboard.setData(ClipboardData(text: content));
+      String? savedPath;
+      try {
+        final dir = await getExternalStorageDirectory();
+        if (dir != null) {
+          final now = DateTime.now();
+          String two(int n) => n.toString().padLeft(2, '0');
+          final ts =
+              '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+          final file = File('${dir.path}/nextp2p-log-$ts.txt');
+          await file.writeAsString(content);
+          savedPath = file.path;
+        }
+      } catch (_) {}
+      if (savedPath != null) {
+        showToast(
+            '${translate('P2P log exported')} (${translate('Copied')}): $savedPath');
+      } else {
+        showToast('${translate('P2P log exported')} (${translate('Copied')})');
+      }
+    } catch (e) {
+      showToast('${translate('Failed to export P2P log')}: $e');
+    } finally {
+      _exportingP2pLog = false;
+    }
   }
 
   Future<bool> canStartOnBoot() async {

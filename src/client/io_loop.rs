@@ -203,7 +203,12 @@ impl<T: InvokeUiSession> Remote<T> {
             self.handler.clone(),
         )
         .await;
-        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "android"
+        ))]
         let (mut fallback_process, result) =
             crate::p2p_fallback::after_native_attempt(&self.handler.get_id(), key, result).await;
 
@@ -227,7 +232,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Err(error) => {
                         self.handler.on_error(&error.to_string());
-                        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                        #[cfg(any(
+                            target_os = "windows",
+                            target_os = "macos",
+                            target_os = "linux",
+                            target_os = "android"
+                        ))]
                         if let Some(process) = fallback_process.take() {
                             process.shutdown().await;
                         }
@@ -253,7 +263,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     if kcp.is_some() {
                         tokio::time::sleep(KCP_CLOSE_REASON_FLUSH_DELAY).await;
                     }
-                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                    #[cfg(any(
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "linux",
+                        target_os = "android"
+                    ))]
                     if let Some(process) = fallback_process.take() {
                         process.shutdown().await;
                     }
@@ -489,7 +504,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler.on_establish_connection_error(err.to_string());
             }
         }
-        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "android"
+        ))]
         if let Some(process) = fallback_process.take() {
             process.shutdown().await;
         }

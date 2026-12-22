@@ -18,6 +18,9 @@ on:
       include-macos-arm64:
         type: boolean
         default: false
+      include-android-arm64:
+        type: boolean
+        default: false
       publish-update-metadata:
         type: boolean
         default: false
@@ -1466,35 +1469,14 @@ jobs:
           files: rustdesk-${{ env.VERSION }}-unsigned.tar.gz
 
   build-rustdesk-android:
-    if: ${{ !inputs.desktop-x64-only }}
+    if: ${{ !inputs.desktop-x64-only || inputs.include-android-arm64 }}
     needs: [generate-bridge]
     name: build rustdesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
       matrix:
-        job:
-          - {
-              arch: aarch64,
-              target: aarch64-linux-android,
-              os: ubuntu-24.04,
-              reltype: release,
-              suffix: "",
-            }
-          - {
-              arch: armv7,
-              target: armv7-linux-androideabi,
-              os: ubuntu-24.04,
-              reltype: release,
-              suffix: "",
-            }
-          - {
-              arch: x86_64,
-              target: x86_64-linux-android,
-              os: ubuntu-24.04,
-              reltype: release,
-              suffix: "",
-            }
+        job: ${{ fromJson(format('[{{"arch":"aarch64","target":"aarch64-linux-android","os":"ubuntu-24.04","reltype":"release","suffix":""}}{0}]', !inputs.desktop-x64-only && ',{"arch":"armv7","target":"armv7-linux-androideabi","os":"ubuntu-24.04","reltype":"release","suffix":""},{"arch":"x86_64","target":"x86_64-linux-android","os":"ubuntu-24.04","reltype":"release","suffix":""}' || '')) }}
     steps:
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
@@ -1678,17 +1660,28 @@ jobs:
         shell: bash
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          NEXTP2P_BASE_URL: ${{ secrets.NEXTP2P_BASE_URL }}
         run: |
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
           # Increase Gradle JVM memory for CI builds
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
           # temporary use debug sign config
           sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
+          fetch_android_nextp2p() {
+            local abi="$1" file="$2" sha="$3"
+            if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
+              local dst="./flutter/android/app/src/main/jniLibs/${abi}/libnextp2p.so"
+              curl -fsSL "${NEXTP2P_BASE_URL%/}/${file}" -o "$dst"
+              echo "${sha}  ${dst}" | sha256sum -c -
+              chmod 0755 "$dst"
+            fi
+          }
           case ${{ matrix.job.target }} in
             aarch64-linux-android)
               mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+              fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android 1e13738a30e16f229f236085bd98b104a138be89ac4cae7cf39422bd7ef731d6
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi
@@ -1698,6 +1691,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/armeabi-v7a
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
+              fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi c5964c3bd19ce81bbbb71a660e48a0db8f7d1c4427a6751d3893ef0c29b9789f
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm --split-per-abi
@@ -1707,6 +1701,7 @@ jobs:
               mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
               cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
               cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
+              fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android 2b01b1a47095ef578a593686ac27a46057776d9ef225f683311b606604e8721e
               # build flutter
               pushd flutter
               flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-x64 --split-per-abi
@@ -1723,6 +1718,12 @@ jobs:
             ;;
           esac
           popd
+          if [ -n "${NEXTP2P_BASE_URL:-}" ] && [ "${{ matrix.job.target }}" != "i686-linux-android" ]; then
+            unzip -l "rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk" | grep -q "libnextp2p\.so" || {
+              echo "::error::APK is missing libnextp2p.so"
+              exit 1
+            }
+          fi
           mkdir -p signed-apk; pushd signed-apk
           mv ../rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk .
 
@@ -1776,7 +1777,7 @@ jobs:
   build-rustdesk-android-universal:
     needs: [build-rustdesk-android]
     name: build rustdesk android universal apk
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && !inputs.desktop-x64-only }}
     runs-on: ubuntu-24.04
     env:
       reltype: release
@@ -1888,18 +1889,31 @@ jobs:
         shell: bash
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          NEXTP2P_BASE_URL: ${{ secrets.NEXTP2P_BASE_URL }}
         run: |
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
           # Increase Gradle JVM memory for CI builds
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
           # temporary use debug sign config
           sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
+          fetch_android_nextp2p() {
+            local abi="$1" file="$2" sha="$3"
+            if [ -n "${NEXTP2P_BASE_URL:-}" ]; then
+              local dst="./flutter/android/app/src/main/jniLibs/${abi}/libnextp2p.so"
+              curl -fsSL "${NEXTP2P_BASE_URL%/}/${file}" -o "$dst"
+              echo "${sha}  ${dst}" | sha256sum -c -
+              chmod 0755 "$dst"
+            fi
+          }
           mv ./flutter/android/app/src/main/jniLibs/arm64-v8a/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+          fetch_android_nextp2p arm64-v8a nextp2p-aarch64-linux-android 1e13738a30e16f229f236085bd98b104a138be89ac4cae7cf39422bd7ef731d6
           mv ./flutter/android/app/src/main/jniLibs/armeabi-v7a/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
+          fetch_android_nextp2p armeabi-v7a nextp2p-armv7-linux-androideabi c5964c3bd19ce81bbbb71a660e48a0db8f7d1c4427a6751d3893ef0c29b9789f
           mv ./flutter/android/app/src/main/jniLibs/x86_64/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
+          fetch_android_nextp2p x86_64 nextp2p-x86_64-linux-android 2b01b1a47095ef578a593686ac27a46057776d9ef225f683311b606604e8721e
           if [ "${{ env.reltype }}" = "debug" ]; then
             mv ./flutter/android/app/src/main/jniLibs/x86/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86/librustdesk.so
             cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/i686-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86/

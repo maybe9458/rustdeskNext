@@ -1018,11 +1018,21 @@ async fn handle(data: Data, stream: &mut Connection) {
                 } else if name == "unlock-pin" {
                     value = Some(Config::get_unlock_pin());
                 } else if name == "nextp2p-diag-log" {
-                    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                    #[cfg(any(
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "linux",
+                        target_os = "android"
+                    ))]
                     {
                         value = Some(crate::p2p_fallback::read_local_diag_log());
                     }
-                    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+                    #[cfg(not(any(
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_os = "linux",
+                        target_os = "android"
+                    )))]
                     {
                         value = None;
                     }

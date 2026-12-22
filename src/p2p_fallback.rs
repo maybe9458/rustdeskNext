@@ -55,6 +55,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const NEXTP2P_EXECUTABLE: &str = "nextp2p.exe";
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const NEXTP2P_EXECUTABLE: &str = "nextp2p";
+#[cfg(target_os = "android")]
+const NEXTP2P_EXECUTABLE: &str = "libnextp2p.so";
 
 type ConnectionResult = ResultType<(
     (
@@ -145,6 +147,62 @@ static PENDING_INCOMING: OnceLock<StdMutex<HashMap<String, (String, Arc<Notify>)
 static DIAG_RING: OnceLock<StdMutex<VecDeque<String>>> = OnceLock::new();
 static DIAG_WRITER: OnceLock<Option<mpsc::SyncSender<DiagWriterMsg>>> = OnceLock::new();
 static SHUTDOWN_HOOK: Once = Once::new();
+#[cfg(target_os = "android")]
+static ANDROID_NATIVE_LIB_DIR: OnceLock<StdMutex<Option<PathBuf>>> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub(crate) fn set_android_native_lib_dir(dir: String) {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let slot = ANDROID_NATIVE_LIB_DIR.get_or_init(|| StdMutex::new(None));
+    *slot.lock().unwrap() = Some(PathBuf::from(trimmed));
+}
+
+#[cfg(any(target_os = "android", test))]
+fn extract_lib_dir_from_proc_maps(maps: &str) -> Option<PathBuf> {
+    for line in maps.lines() {
+        if let Some(path_str) = line.split_whitespace().last() {
+            if path_str.ends_with("/librustdesk.so") {
+                if let Some(parent) = std::path::Path::new(path_str).parent() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_nextp2p_executable() -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(dir) = ANDROID_NATIVE_LIB_DIR
+            .get()
+            .and_then(|slot| slot.lock().unwrap().clone())
+        {
+            let candidate = dir.join(NEXTP2P_EXECUTABLE);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        if let Ok(maps) = fs::read_to_string("/proc/self/maps") {
+            if let Some(dir) = extract_lib_dir_from_proc_maps(&maps) {
+                return Some(dir.join(NEXTP2P_EXECUTABLE));
+            }
+        }
+        ANDROID_NATIVE_LIB_DIR
+            .get()
+            .and_then(|slot| slot.lock().unwrap().clone())
+            .map(|dir| dir.join(NEXTP2P_EXECUTABLE))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name(NEXTP2P_EXECUTABLE))
+    }
+}
 
 enum DiagWriterMsg {
     Append(String),
@@ -254,9 +312,7 @@ pub(crate) fn read_local_diag_log() -> String {
 
 pub(crate) fn export_diag_log() -> String {
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z");
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|p| p.with_file_name(NEXTP2P_EXECUTABLE));
+    let exe = resolve_nextp2p_executable();
     let exe_status = match &exe {
         Some(path) => format!("{} (exists={})", path.display(), path.is_file()),
         None => "unknown".to_owned(),
@@ -303,6 +359,11 @@ pub(crate) fn export_diag_log() -> String {
     }
 
     report.push_str("\n--- Background Service Process Log ---\n");
+    #[cfg(target_os = "android")]
+    {
+        report.push_str("(same process as Client / UI on Android)\n");
+    }
+    #[cfg(not(target_os = "android"))]
     match crate::ipc::get_config("nextp2p-diag-log") {
         Ok(Some(svc_log)) => {
             if svc_log.trim().is_empty() {
@@ -347,6 +408,7 @@ extern "C" fn kill_active_children_on_exit() {
     }
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn on_network_changed() {
     NETWORK_GEN.fetch_add(1, Ordering::AcqRel);
     NETWORK_NOTIFY.notify_waiters();
@@ -472,7 +534,7 @@ fn terminate_pid(pid: u32) {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
 fn terminate_pid(pid: u32) {
     if let Ok(pid) = hbb_common::libc::pid_t::try_from(pid) {
         if pid > 1 {
@@ -541,7 +603,7 @@ fn assign_to_kill_on_close_job(process_handle: std::os::windows::io::RawHandle) 
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn spawn_bound_child(mut command: Command) -> std::io::Result<Child> {
     use std::sync::mpsc;
 
@@ -602,7 +664,7 @@ fn spawn_bound_child(mut command: Command) -> std::io::Result<Child> {
     command.spawn()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn spawn_bound_child(mut command: Command) -> std::io::Result<Child> {
     command.spawn()
 }
@@ -618,7 +680,7 @@ struct ProcessSnapshot {
 
 fn is_rustdesk_nextp2p_process(name: &str, cmd: &[String]) -> bool {
     let lower_name = name.to_ascii_lowercase();
-    if lower_name != "nextp2p" && lower_name != "nextp2p.exe" {
+    if lower_name != "nextp2p" && lower_name != "nextp2p.exe" && lower_name != "libnextp2p.so" {
         return false;
     }
     cmd.iter().any(|arg| arg == "--session")
@@ -761,10 +823,15 @@ impl Drop for PendingIncomingGuard {
 
 impl Coordinator {
     fn build_http_client() -> ResultType<reqwest::Client> {
-        Ok(reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(4))
-            .build()?)
+            .timeout(Duration::from_secs(4));
+        #[cfg(target_os = "android")]
+        let builder = {
+            let client_config = hbb_common::verifier::client_config(false)?;
+            builder.use_preconfigured_tls(client_config)
+        };
+        Ok(builder.build()?)
     }
 
     fn rebuild_http_client(&mut self) {
@@ -774,9 +841,14 @@ impl Coordinator {
     }
 
     fn new() -> ResultType<Self> {
-        let executable = std::env::current_exe()?.with_file_name(NEXTP2P_EXECUTABLE);
+        let executable = resolve_nextp2p_executable().ok_or_else(|| {
+            anyhow!("NextP2P fallback is unavailable: {NEXTP2P_EXECUTABLE} path unresolved")
+        })?;
         if !executable.is_file() {
-            bail!("NextP2P fallback is unavailable: {NEXTP2P_EXECUTABLE} is missing");
+            bail!(
+                "NextP2P fallback is unavailable: {} is missing",
+                executable.display()
+            );
         }
         let configured = Config::get_option("nextp2p-session-url");
         let url = if configured.is_empty() {
@@ -1417,9 +1489,7 @@ fn spawn_local_nat_probe() {
                 } else {
                     server
                 };
-                std::env::current_exe()
-                    .ok()
-                    .map(|p| p.with_file_name(NEXTP2P_EXECUTABLE))
+                resolve_nextp2p_executable()
                     .filter(|p| p.is_file())
                     .and_then(|path| {
                         let mut command = std::process::Command::new(path);
@@ -1551,10 +1621,10 @@ fn nat_label(udp_nat: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        find_stale_nextp2p_pids, nat_label, trim_to_tail_lines, udp_nat_from_probe, HelperEvent,
-        ProcessSnapshot,
+        extract_lib_dir_from_proc_maps, find_stale_nextp2p_pids, is_rustdesk_nextp2p_process,
+        nat_label, trim_to_tail_lines, udp_nat_from_probe, HelperEvent, ProcessSnapshot,
     };
-    use std::collections::HashSet;
+    use std::{collections::HashSet, path::PathBuf};
 
     #[test]
     fn trims_diag_log_on_line_boundary() {
@@ -1627,5 +1697,25 @@ mod tests {
         let active = HashSet::from([2002]);
         let stale = find_stale_nextp2p_pids(&processes, &active, 1000, "rustdesk", true);
         assert_eq!(stale, vec![2001]);
+    }
+
+    #[test]
+    fn recognizes_android_libnextp2p_and_proc_maps_dir() {
+        assert!(is_rustdesk_nextp2p_process(
+            "libnextp2p.so",
+            &[
+                "libnextp2p.so".to_owned(),
+                "connect".to_owned(),
+                "--session".to_owned(),
+                "0123456789abcdef0123456789abcdef".to_owned(),
+            ]
+        ));
+        let maps = "7b12340000-7b12350000 r-xp 00000000 fd:00 1234 /data/app/~~abc==/com.carriez.flutter_hbb-xyz==/lib/arm64/librustdesk.so\n";
+        assert_eq!(
+            extract_lib_dir_from_proc_maps(maps),
+            Some(PathBuf::from(
+                "/data/app/~~abc==/com.carriez.flutter_hbb-xyz==/lib/arm64"
+            ))
+        );
     }
 }

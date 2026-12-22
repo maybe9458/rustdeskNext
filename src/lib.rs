@@ -63,7 +63,12 @@ mod whiteboard;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod updater;
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
 mod p2p_fallback;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod network_monitor;

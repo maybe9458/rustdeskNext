@@ -106,6 +106,12 @@ android {
         versionName flutterVersionName
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     signingConfigs {
       release {
         keyAlias keystoreProperties['keyAlias']
