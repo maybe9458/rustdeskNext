@@ -37,7 +37,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(100);
 const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -95,6 +95,19 @@ impl std::fmt::Display for FatalConnectError {
 }
 
 impl std::error::Error for FatalConnectError {}
+
+pub(crate) const NAT4_MULTIQUEUE_RETRYABLE_ERR: &str = "nat4_multiqueue_retryable";
+
+#[derive(Debug)]
+struct Nat4MultiqueueRetryableError(String);
+
+impl std::fmt::Display for Nat4MultiqueueRetryableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Nat4MultiqueueRetryableError {}
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 struct Device {
@@ -935,7 +948,7 @@ impl Coordinator {
                 "--session",
                 &offer.offer_id,
                 "--timeout",
-                "18",
+                "90",
             ])
             .args(extra_args)
             .env("NEXTP2P_SECRET", &offer.session_secret)
@@ -1042,7 +1055,11 @@ pub(crate) async fn after_native_attempt(
                 format!("NextP2P connection FAILED for peer={peer}: {e:#}"),
             );
             log::warn!("NextP2P connection failed: {e:#}");
-            (None, Err(anyhow!("Connection failed")))
+            if e.is::<Nat4MultiqueueRetryableError>() {
+                (None, Err(anyhow!(NAT4_MULTIQUEUE_RETRYABLE_ERR)))
+            } else {
+                (None, Err(anyhow!("Connection failed")))
+            }
         }
     }
 }
@@ -1061,7 +1078,10 @@ async fn connect(
         );
         match connect_once(&coordinator, &target, key, signed_peer).await {
             Ok(conn) => return Ok(conn),
-            Err(err) if !err.is::<FatalConnectError>() && attempt < MAX_CONNECT_ATTEMPTS => {
+            Err(err)
+                if !err.is::<FatalConnectError>()
+                    && !err.is::<Nat4MultiqueueRetryableError>()
+                    && attempt < MAX_CONNECT_ATTEMPTS => {
                 diag_record(
                     "connect",
                     format!(
@@ -1246,6 +1266,9 @@ async fn wait_helper_ready(stdout: tokio::process::ChildStdout) -> ResultType<He
                 return Ok(ev);
             }
             if ev.event == "failed" {
+                if ev.reason.contains("nat4-multiqueue-retryable") {
+                    return Err(Nat4MultiqueueRetryableError(ev.reason).into());
+                }
                 bail!("nextp2p failed: {}", ev.reason);
             }
         }

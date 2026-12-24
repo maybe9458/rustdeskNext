@@ -122,6 +122,7 @@ class FfiModel with ChangeNotifier {
   Timer? _restartReconnectDelayTimer;
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
+  bool _nat4AutoRetryUsed = false;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -963,6 +964,15 @@ class FfiModel with ChangeNotifier {
       showElevationError(sessionId, type, title, text, dialogManager);
     } else if (type == 'relay-hint' || type == 'relay-hint2') {
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
+    } else if (type == 'nat4-retry-once') {
+      if (!_nat4AutoRetryUsed) {
+        _nat4AutoRetryUsed = true;
+        showNat4RetryDialog(sessionId, title, text, dialogManager);
+      } else {
+        _nat4AutoRetryUsed = false;
+        showMsgBox(sessionId, 'error', title, 'Connection failed', link, false,
+            dialogManager);
+      }
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
     } else if (title == 'Privacy mode') {
@@ -1183,6 +1193,62 @@ class FfiModel with ChangeNotifier {
               onPressed: () => reconnect(dialogManager, sessionId, false)),
         ],
         onCancel: onClose,
+      );
+    });
+  }
+
+  void showNat4RetryDialog(SessionID sessionId, String title, String text,
+      OverlayDialogManager dialogManager) {
+    _timer?.cancel();
+    _timer = null;
+    final remaining = 5.obs;
+    var finished = false;
+
+    void cancelRetry() {
+      if (finished) return;
+      finished = true;
+      _timer?.cancel();
+      _timer = null;
+      _nat4AutoRetryUsed = false;
+      dialogManager.dismissAll();
+      closeConnection();
+    }
+
+    void triggerRetry() {
+      if (finished) return;
+      finished = true;
+      _timer?.cancel();
+      _timer = null;
+      if (parent.target?.closed == true) return;
+      reconnect(dialogManager, sessionId, false);
+    }
+
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (finished || parent.target?.closed == true) {
+        timer.cancel();
+        return;
+      }
+      if (remaining.value <= 1) {
+        timer.cancel();
+        triggerRetry();
+      } else {
+        remaining.value--;
+      }
+    });
+
+    dialogManager.dismissAll();
+    dialogManager.show(tag: '$sessionId-nat4-retry-once',
+        (setState, close, context) {
+      return CustomAlertDialog(
+        title: null,
+        content: msgboxContent('error', title, text),
+        actions: [
+          dialogButton('Cancel', onPressed: cancelRetry, isOutline: true),
+          Obx(() => dialogButton('${translate('Retry')} (${remaining.value}s)',
+              onPressed: triggerRetry)),
+        ],
+        onSubmit: triggerRetry,
+        onCancel: cancelRetry,
       );
     });
   }
@@ -1460,6 +1526,7 @@ class FfiModel with ChangeNotifier {
       if (displays.isNotEmpty) {
         _reconnects = 1;
         _offlineReconnectStartTime = null;
+        _nat4AutoRetryUsed = false;
         resetRestartReconnectState();
         waitForFirstImage.value = true;
         isRefreshing = false;

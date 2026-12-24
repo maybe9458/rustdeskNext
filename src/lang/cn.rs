@@ -857,5 +857,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Export P2P diagnostic log", "导出 P2P 连接诊断日志"),
         ("P2P log exported", "P2P 日志已导出"),
         ("Failed to export P2P log", "导出 P2P 日志失败"),
+        ("Strict NAT4 direct punch timed out. Retrying once automatically.", "双端均为严格 NAT4，本轮直连未命中，即将自动继续尝试一次。"),
     ].iter().cloned().collect();
 }

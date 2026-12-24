@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "rustdesk-portable-packer"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "brotli",
  "dirs",

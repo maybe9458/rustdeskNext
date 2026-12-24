@@ -4707,6 +4707,21 @@ pub trait Interface: Send + Clone + 'static + Sized {
 
         let errno = errno::errno().0;
         log::error!("Connection closed: {err}({errno})");
+        #[cfg(any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "android"
+        ))]
+        if err == crate::p2p_fallback::NAT4_MULTIQUEUE_RETRYABLE_ERR {
+            self.msgbox(
+                "nat4-retry-once",
+                title,
+                "Strict NAT4 direct punch timed out. Retrying once automatically.",
+                "",
+            );
+            return;
+        }
         // rustdeskNext: relay is disabled; a direct failure is a plain error.
         self.msgbox("error", title, &text, "");
     }
